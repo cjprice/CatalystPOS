@@ -1,0 +1,101 @@
+@page "/vehicles"
+@rendermode InteractiveServer
+@using CatalystPOS.Data
+@using CatalystPOS.Services
+@using CatalystPOS.Components.Shared
+@inject VehicleService VehicleService
+@inject CustomerService CustomerService
+@inject NavigationManager Navigation
+
+<PageTitle>Vehicles</PageTitle>
+
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h1>Vehicles</h1>
+    <button class="btn btn-primary" @onclick="ShowCreateModal">New Vehicle</button>
+</div>
+
+@if (vehicles == null || customers == null)
+{
+    <p>Loading...</p>
+}
+else
+{
+    <table class="table">
+        <thead>
+            <tr>
+                <th>Customer</th>
+                <th>Year</th>
+                <th>Make</th>
+                <th>Model</th>
+                <th>VIN</th>
+                <th>Mileage</th>
+                <th>Actions</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var vehicle in vehicles)
+            {
+                <tr>
+                    <td>@vehicle.Customer?.FirstName @vehicle.Customer?.LastName</td>
+                    <td>@(vehicle.Year?.ToString() ?? "-")</td>
+                    <td>@(vehicle.Make ?? "-")</td>
+                    <td>@(vehicle.Model ?? "-")</td>
+                    <td>@vehicle.Vin</td>
+                    <td>@(vehicle.Mileage?.ToString("N0") ?? "-")</td>
+                    <td>
+                        <button class="btn btn-sm btn-outline-primary" @onclick="() => EditVehicle(vehicle)">Edit</button>
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+<VehicleModal IsVisible="showModal"
+              IsVisibleChanged="@((bool visible) => { showModal = visible; if (!visible) editingVehicle = null; })"
+              Vehicle="@editingVehicle"
+              Customers="@customers"
+              AllowCustomerSelection="true"
+              OnVehicleSaved="OnVehicleSaved" />
+
+@code {
+    private List<Vehicle>? vehicles;
+    private List<Customer>? customers;
+    private bool showModal = false;
+    private Vehicle? editingVehicle;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await Task.WhenAll(LoadVehicles(), LoadCustomers());
+    }
+
+    private async Task LoadVehicles()
+    {
+        vehicles = await VehicleService.GetAllAsync();
+    }
+
+    private async Task LoadCustomers()
+    {
+        customers = await CustomerService.GetAllAsync();
+    }
+
+    private void ShowCreateModal()
+    {
+        editingVehicle = new Vehicle { CustomerId = customers?.FirstOrDefault()?.Id ?? 0 };
+        showModal = true;
+    }
+
+    private void EditVehicle(Vehicle vehicle)
+    {
+        editingVehicle = vehicle;
+        showModal = true;
+    }
+
+    private async Task OnVehicleSaved(Vehicle vehicle)
+    {
+        showModal = false;
+        editingVehicle = null;
+        await LoadVehicles();
+    }
+}
+

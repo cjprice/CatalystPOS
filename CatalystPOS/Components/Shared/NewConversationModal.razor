@@ -1,0 +1,190 @@
+@using CatalystPOS.Data
+@using CatalystPOS.Services
+@inject EmployeeService EmployeeService
+@inject ChatService ChatService
+
+@if (IsVisible)
+{
+    <div class="modal-overlay" @onclick="CloseModal">
+        <div class="modal-content" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <h2>New Conversation</h2>
+                <button class="modal-close" @onclick="CloseModal">×</button>
+            </div>
+            
+            <div class="modal-body">
+                <div class="form-section">
+                    <label class="form-label">Select Employee</label>
+                    <select class="form-control" @bind="selectedEmployeeId">
+                        <option value="">Choose an employee...</option>
+                        @foreach (var employee in employees)
+                        {
+                            @if (employee.Id != CurrentEmployeeId)
+                            {
+                                <option value="@employee.Id">@($"{employee.FirstName} {employee.LastName}")</option>
+                            }
+                        }
+                    </select>
+                </div>
+
+                <div class="form-section">
+                    <button class="btn btn-primary" @onclick="CreateDirectConversation" disabled="@(!selectedEmployeeId.HasValue)">
+                        Start Conversation
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsVisible { get; set; }
+    [Parameter] public EventCallback<bool> IsVisibleChanged { get; set; }
+    [Parameter] public long CurrentEmployeeId { get; set; }
+    [Parameter] public EventCallback<Conversation> OnConversationCreated { get; set; }
+
+    private List<Employee> employees = new();
+    private long? selectedEmployeeId;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (IsVisible)
+        {
+            employees = await EmployeeService.GetAllAsync();
+        }
+    }
+
+    private async Task CreateDirectConversation()
+    {
+        if (!selectedEmployeeId.HasValue) return;
+
+        var conversation = await ChatService.GetOrCreateDirectConversationAsync(CurrentEmployeeId, selectedEmployeeId.Value);
+        if (conversation != null)
+        {
+            await OnConversationCreated.InvokeAsync(conversation);
+        }
+
+        selectedEmployeeId = null;
+        await CloseModal();
+    }
+
+    private async Task CloseModal()
+    {
+        IsVisible = false;
+        await IsVisibleChanged.InvokeAsync(false);
+    }
+}
+
+<style>
+.modal-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(0, 0, 0, 0.5);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 10000;
+}
+
+.modal-content {
+    background: white;
+    border-radius: 8px;
+    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
+    max-width: 500px;
+    width: 90%;
+    max-height: 90vh;
+    overflow-y: auto;
+}
+
+.modal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 20px 24px;
+    border-bottom: 1px solid #e5e7eb;
+}
+
+.modal-header h2 {
+    font-size: 20px;
+    font-weight: 600;
+    color: #0f172a;
+    margin: 0;
+    font-family: 'Inter', sans-serif;
+}
+
+.modal-close {
+    background: none;
+    border: none;
+    font-size: 24px;
+    color: #64748b;
+    cursor: pointer;
+    padding: 0;
+    width: 32px;
+    height: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+    transition: all 0.2s;
+}
+
+.modal-close:hover {
+    background: #f1f5f9;
+    color: #0f172a;
+}
+
+.modal-body {
+    padding: 24px;
+}
+
+.form-section {
+    margin-bottom: 20px;
+}
+
+.form-label {
+    display: block;
+    font-size: 13px;
+    font-weight: 600;
+    color: #0f172a;
+    margin-bottom: 6px;
+    font-family: 'Inter', sans-serif;
+}
+
+.form-control {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid #e5e7eb;
+    border-radius: 6px;
+    font-size: 14px;
+    font-family: 'Inter', sans-serif;
+}
+
+.btn {
+    padding: 10px 20px;
+    border-radius: 6px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s;
+    font-family: 'Inter', sans-serif;
+    border: none;
+}
+
+.btn-primary {
+    background-color: #2970FE;
+    color: white;
+}
+
+.btn-primary:hover:not(:disabled) {
+    background-color: #1450DC;
+}
+
+.btn-primary:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+</style>
+

@@ -1,0 +1,60 @@
+﻿@inherits LayoutComponentBase
+@using CatalystPOS.Components.Shared
+@using CatalystPOS.Services
+@inject AuthService AuthService
+@implements IAsyncDisposable
+
+<div class="page">
+    <div class="top-header">
+        <div class="top-header-left">
+            <span class="pos-title">Catalyst</span>
+        </div>
+        <div class="top-header-right">
+            @if (currentEmployee != null)
+            {
+                <span class="user-name">@currentEmployee.FirstName @currentEmployee.LastName</span>
+            }
+            <NotificationPanel />
+            <a href="/logout" class="btn-logout">Logout</a>
+        </div>
+    </div>
+
+    <div class="page-content">
+        <div class="sidebar">
+            <NavMenu />
+        </div>
+
+        <main>
+            <article class="content">
+                @Body
+            </article>
+        </main>
+    </div>
+</div>
+
+<div id="blazor-error-ui" data-nosnippet>
+    An unhandled error has occurred.
+    <a href="." class="reload">Reload</a>
+    <span class="dismiss">🗙</span>
+</div>
+
+@code {
+    private Employee? currentEmployee;
+
+    protected override async Task OnInitializedAsync()
+    {
+        currentEmployee = await AuthService.GetCurrentEmployeeAsync();
+    }
+
+    protected override Task OnAfterRenderAsync(bool firstRender)
+    {
+        // SignalR initialization moved to Dashboard.razor
+        return Task.CompletedTask;
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        // SignalRConnectionService is scoped and will be disposed automatically when the circuit ends
+        return ValueTask.CompletedTask;
+    }
+}

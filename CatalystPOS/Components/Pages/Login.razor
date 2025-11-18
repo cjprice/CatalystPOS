@@ -1,0 +1,380 @@
+@page "/login"
+@layout CatalystPOS.Components.Layout.LoginLayout
+@using CatalystPOS.Services
+@using CatalystPOS.Data
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.Extensions.Configuration
+@using Microsoft.AspNetCore.Authentication
+@attribute [AllowAnonymous]
+@inject AuthService AuthService
+@inject NavigationManager Navigation
+@inject EmployeeService EmployeeService
+@inject IConfiguration Configuration
+@inject IHttpContextAccessor HttpContextAccessor
+@inject IJSRuntime JSRuntime
+
+<PageTitle>Login - Catalyst</PageTitle>
+
+<div class="login-container">
+    <div class="login-card">
+        <h1 class="login-title">Catalyst POS</h1>
+        <p class="login-subtitle">Sign in to your account</p>
+        
+        @if (!string.IsNullOrEmpty(errorMessage))
+        {
+            <div class="alert alert-error">@errorMessage</div>
+        }
+        
+        @if (showRegisterForm)
+        {
+            <div class="setup-notice">
+                <p>Welcome to Catalyst POS! Create your first admin account to get started.</p>
+            </div>
+            
+            <EditForm Model="@registerModel" OnValidSubmit="@HandleRegister" FormName="registerForm">
+                <DataAnnotationsValidator />
+                
+                <div class="form-group">
+                    <label for="reg-firstname">First Name</label>
+                    <InputText id="reg-firstname" @bind-Value="registerModel.FirstName" class="form-control" placeholder="Enter your first name" />
+                    <ValidationMessage For="@(() => registerModel.FirstName)" />
+                </div>
+                
+                <div class="form-group">
+                    <label for="reg-lastname">Last Name</label>
+                    <InputText id="reg-lastname" @bind-Value="registerModel.LastName" class="form-control" placeholder="Enter your last name" />
+                    <ValidationMessage For="@(() => registerModel.LastName)" />
+                </div>
+                
+                <div class="form-group">
+                    <label for="reg-email">Email</label>
+                    <InputText id="reg-email" @bind-Value="registerModel.Email" class="form-control" placeholder="Enter your email" />
+                    <ValidationMessage For="@(() => registerModel.Email)" />
+                </div>
+                
+                <div class="form-group">
+                    <label for="reg-password">Password</label>
+                    <InputText id="reg-password" type="password" @bind-Value="registerModel.Password" class="form-control" placeholder="Create a password" />
+                    <ValidationMessage For="@(() => registerModel.Password)" />
+                </div>
+                
+                <div class="form-group">
+                    <label for="reg-confirmpassword">Confirm Password</label>
+                    <InputText id="reg-confirmpassword" type="password" @bind-Value="registerModel.ConfirmPassword" class="form-control" placeholder="Confirm your password" />
+                    <ValidationMessage For="@(() => registerModel.ConfirmPassword)" />
+                </div>
+                
+                <button type="submit" class="btn-login" disabled="@isLoading">
+                    @if (isLoading)
+                    {
+                        <span>Creating account...</span>
+                    }
+                    else
+                    {
+                        <span>Create Admin Account</span>
+                    }
+                </button>
+            </EditForm>
+        }
+        else
+        {
+            <form method="post" action="/api/auth/login">
+                <div class="form-group">
+                    <label for="email">Email</label>
+                    <input type="text" id="email" name="email" class="form-control" placeholder="Enter your email" required />
+                </div>
+                
+                <div class="form-group">
+                    <label for="password">Password</label>
+                    <input type="password" id="password" name="password" class="form-control" placeholder="Enter your password" required />
+                </div>
+                
+                <button type="submit" class="btn-login">
+                    <span>Sign In</span>
+                </button>
+            </form>
+            
+            <div class="login-footer">
+                <p class="text-muted">Default password for existing employees: <strong>password</strong></p>
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    private LoginModel loginModel = new();
+    private RegisterModel registerModel = new();
+    private string? errorMessage;
+    private bool isLoading = false;
+    private bool showRegisterForm = false;
+    private bool hasEmployees = false;
+
+    private bool useCognito = false;
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Check if Cognito is configured
+        var cognitoClientId = Configuration["Cognito:ClientId"];
+        useCognito = !string.IsNullOrWhiteSpace(cognitoClientId);
+        
+        // Reset the login model
+        loginModel = new LoginModel();
+        errorMessage = null;
+        isLoading = false;
+        
+        // If already authenticated, redirect to dashboard
+        var currentEmployee = await AuthService.GetCurrentEmployeeAsync();
+        if (currentEmployee != null)
+        {
+            Navigation.NavigateTo("/dashboard");
+            return;
+        }
+
+        // If Cognito is configured, trigger OIDC challenge
+        if (useCognito)
+        {
+            var httpContext = HttpContextAccessor.HttpContext;
+            if (httpContext != null)
+            {
+                await httpContext.ChallengeAsync("OpenIdConnect", new AuthenticationProperties
+                {
+                    RedirectUri = "/dashboard"
+                });
+                return;
+            }
+        }
+
+        // Local auth: Check if any employees exist
+        var employees = await EmployeeService.GetAllAsync(includeInactive: true);
+        hasEmployees = employees != null && employees.Any();
+        showRegisterForm = !hasEmployees;
+    }
+
+
+
+
+    private async Task HandleRegister()
+    {
+        errorMessage = null;
+        isLoading = true;
+        
+        try
+        {
+            // Validate passwords match
+            if (registerModel.Password != registerModel.ConfirmPassword)
+            {
+                errorMessage = "Passwords do not match.";
+                isLoading = false;
+                return;
+            }
+
+            // Check if email already exists
+            if (await EmployeeService.EmailExistsAsync(registerModel.Email))
+            {
+                errorMessage = "This email is already registered.";
+                isLoading = false;
+                return;
+            }
+
+            // Create the employee
+            var employee = new Employee
+            {
+                FirstName = registerModel.FirstName,
+                LastName = registerModel.LastName,
+                Email = registerModel.Email,
+                Role = EmployeeRole.Admin,
+                IsActive = true,
+                PasswordHash = BCrypt.Net.BCrypt.HashPassword(registerModel.Password)
+            };
+
+            await EmployeeService.CreateAsync(employee);
+
+            // Automatically log in
+            var success = await AuthService.LoginAsync(registerModel.Email, registerModel.Password);
+            if (success)
+            {
+                Navigation.NavigateTo("/dashboard");
+            }
+            else
+            {
+                errorMessage = "Account created but login failed. Please try logging in.";
+            }
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"An error occurred: {ex.Message}";
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+
+    private class LoginModel
+    {
+        [System.ComponentModel.DataAnnotations.Required(ErrorMessage = "Email is required")]
+        public string Email { get; set; } = string.Empty;
+
+        [System.ComponentModel.DataAnnotations.Required(ErrorMessage = "Password is required")]
+        public string Password { get; set; } = string.Empty;
+    }
+
+    private class RegisterModel
+    {
+        [System.ComponentModel.DataAnnotations.Required(ErrorMessage = "First name is required")]
+        [System.ComponentModel.DataAnnotations.StringLength(128, ErrorMessage = "First name cannot exceed 128 characters")]
+        public string FirstName { get; set; } = string.Empty;
+
+        [System.ComponentModel.DataAnnotations.Required(ErrorMessage = "Last name is required")]
+        [System.ComponentModel.DataAnnotations.StringLength(128, ErrorMessage = "Last name cannot exceed 128 characters")]
+        public string LastName { get; set; } = string.Empty;
+
+        [System.ComponentModel.DataAnnotations.Required(ErrorMessage = "Email is required")]
+        [System.ComponentModel.DataAnnotations.EmailAddress(ErrorMessage = "Please enter a valid email address")]
+        [System.ComponentModel.DataAnnotations.StringLength(320, ErrorMessage = "Email cannot exceed 320 characters")]
+        public string Email { get; set; } = string.Empty;
+
+        [System.ComponentModel.DataAnnotations.Required(ErrorMessage = "Password is required")]
+        [System.ComponentModel.DataAnnotations.StringLength(100, MinimumLength = 6, ErrorMessage = "Password must be at least 6 characters")]
+        public string Password { get; set; } = string.Empty;
+
+        [System.ComponentModel.DataAnnotations.Required(ErrorMessage = "Please confirm your password")]
+        [System.ComponentModel.DataAnnotations.Compare("Password", ErrorMessage = "Passwords do not match")]
+        public string ConfirmPassword { get; set; } = string.Empty;
+    }
+}
+
+<style>
+    .login-container {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        width: 100%;
+        padding: 20px;
+    }
+
+    .login-card {
+        background: white;
+        border-radius: 8px;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+        padding: 40px;
+        width: 100%;
+        max-width: 400px;
+    }
+
+    .login-title {
+        font-family: 'Inter', sans-serif;
+        font-size: 28px;
+        font-weight: 600;
+        color: #0f172a;
+        margin: 0 0 8px 0;
+        text-align: center;
+        text-decoration: none;
+        border: none;
+        outline: none;
+    }
+
+    .login-subtitle {
+        font-family: 'Inter', sans-serif;
+        font-size: 14px;
+        color: #64748b;
+        margin: 0 0 32px 0;
+        text-align: center;
+    }
+
+    .form-group {
+        margin-bottom: 20px;
+    }
+
+    .form-group label {
+        display: block;
+        font-family: 'Inter', sans-serif;
+        font-size: 14px;
+        font-weight: 500;
+        color: #0f172a;
+        margin-bottom: 8px;
+    }
+
+    .form-control {
+        width: 100%;
+        padding: 12px;
+        border: 1px solid #e2e8f0;
+        border-radius: 6px;
+        font-family: 'Inter', sans-serif;
+        font-size: 14px;
+        transition: border-color 0.2s;
+    }
+
+    .form-control:focus {
+        outline: none;
+        border-color: #2970FE;
+    }
+
+    .btn-login {
+        width: 100%;
+        padding: 12px;
+        background: #2970FE;
+        color: white;
+        border: none;
+        border-radius: 6px;
+        font-family: 'Inter', sans-serif;
+        font-size: 14px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background 0.2s;
+        margin-top: 8px;
+        pointer-events: auto !important;
+    }
+
+    .btn-login:hover:not(:disabled) {
+        background: #1e5fd9;
+    }
+
+    .btn-login:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+    }
+
+    .alert {
+        padding: 12px;
+        border-radius: 6px;
+        margin-bottom: 20px;
+        font-family: 'Inter', sans-serif;
+        font-size: 14px;
+    }
+
+    .alert-error {
+        background: #fee2e2;
+        color: #dc2626;
+        border: 1px solid #fecaca;
+    }
+
+    .login-footer {
+        margin-top: 24px;
+        text-align: center;
+    }
+
+    .text-muted {
+        font-family: 'Inter', sans-serif;
+        font-size: 12px;
+        color: #64748b;
+        margin: 0;
+    }
+
+    .setup-notice {
+        background: #eff6ff;
+        border: 1px solid #bfdbfe;
+        border-radius: 6px;
+        padding: 12px;
+        margin-bottom: 24px;
+        text-align: center;
+    }
+
+    .setup-notice p {
+        font-family: 'Inter', sans-serif;
+        font-size: 14px;
+        color: #1e40af;
+        margin: 0;
+    }
+</style>
+

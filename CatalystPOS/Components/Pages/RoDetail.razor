@@ -1,0 +1,3776 @@
+@page "/ro/{Number}"
+@rendermode InteractiveServer
+@using CatalystPOS.Data
+@using CatalystPOS.Services
+@using CatalystPOS.Components.Shared
+@using CatalystPOS.Utilities
+@using System.Text.Json
+@using Microsoft.JSInterop
+@implements IDisposable
+@inject RepairOrderService RepairOrderService
+@inject NavigationManager Navigation
+@inject CustomerService CustomerService
+@inject JobService JobService
+@inject ConcernService ConcernService
+@inject InspectionService InspectionService
+@inject EmployeeService EmployeeService
+@inject SettingsService SettingsService
+@inject AppDbContext _db
+@inject IJSRuntime JSRuntime
+
+@if (repairOrder == null)
+{
+    <PageTitle>RO @Number - Catalyst</PageTitle>
+    <p>Loading...</p>
+}
+else
+{
+    <PageTitle>@GetPageTitle()</PageTitle>
+    
+    <div class="ro-detail-page">
+        <!-- Header Section -->
+        <div class="ro-header-section">
+            <div class="ro-header-top">
+                <a href="/ro-board" class="return-link">
+                    <span class="return-icon">←</span> Return to RO Board
+                </a>
+                </div>
+            
+            <div class="ro-header-main">
+                <div class="ro-header-top-row">
+                    <h1 class="ro-title">
+                        RO# @GetRoNumberDisplay()
+                        @if (repairOrder.Customer != null)
+                        {
+                            <text> </text>
+                            <span class="customer-name-link" @onclick="() => ShowCustomerInfoModal()">@($"{repairOrder.Customer.FirstName} {repairOrder.Customer.LastName}")</span>
+                        }
+                    </h1>
+                    <div class="vehicle-info" @onclick="() => ShowVehicleInfoModal()">
+                        <img src="/assets/car-icon.png" alt="Vehicle" class="vehicle-icon" />
+                        <span class="vehicle-text">
+                            @if (repairOrder.Vehicle != null)
+                            {
+                                @($"{repairOrder.Vehicle.Year} {repairOrder.Vehicle.Make} {repairOrder.Vehicle.Model}".Trim())
+                                @if (repairOrder.Vehicle.VinData != null && repairOrder.Vehicle.VinData.EngineSize.HasValue)
+                                {
+                                    <text>. @repairOrder.Vehicle.VinData.EngineSize.Value.ToString("0.#")L</text>
+                                }
+                                @if (!string.IsNullOrEmpty(repairOrder.Vehicle.Trim))
+                                {
+                                    <text> @repairOrder.Vehicle.Trim</text>
+                                }
+                                @if (repairOrder.Vehicle.VinData != null)
+                                {
+                                    @if (!string.IsNullOrEmpty(repairOrder.Vehicle.VinData.BodyType))
+                                    {
+                                        <text> • @repairOrder.Vehicle.VinData.BodyType</text>
+                                    }
+                                    @if (!string.IsNullOrEmpty(repairOrder.Vehicle.VinData.EngineCylinders))
+                                    {
+                                        <text> • @repairOrder.Vehicle.VinData.EngineCylinders cyl</text>
+                                    }
+                                    @if (!string.IsNullOrEmpty(repairOrder.Vehicle.VinData.DriveType))
+                                    {
+                                        <text> • @repairOrder.Vehicle.VinData.DriveType</text>
+                                    }
+                                }
+                            }
+                        </span>
+                        <span class="mileage-info">
+                            Mileage In: @((repairOrder.MileageIn ?? repairOrder.Vehicle?.Mileage ?? 0).ToString("N0"))
+                            @if (repairOrder.MileageOut.HasValue)
+                            {
+                                <text> - Mileage Out: @(repairOrder.MileageOut.Value.ToString("N0"))</text>
+                            }
+                        </span>
+                </div>
+                    <div class="priority-controls">
+                        <select class="priority-select">
+                            <option>P3</option>
+                            <option>P2</option>
+                            <option>P1</option>
+                        </select>
+                        <span class="urgent-tag">Urgent</span>
+            </div>
+        </div>
+                <div class="ro-header-bottom-row">
+                    <div class="ro-header-right">
+                        <div class="promised-date">
+                            Promissed date: @(repairOrder.OpenedAt.ToString("MMM d, h:mm tt"))
+                </div>
+                        <button class="more-options-btn">⋮</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Concerns Section -->
+        <div class="concerns-container-card">
+            <div class="concerns-section">
+                <div class="section-header">
+                    <label class="notes-label">Customer concerns</label>
+                    <button class="btn-add-concern" @onclick="CreateNewConcern">+ Add Concern</button>
+                </div>
+                @if (concerns.Any())
+                {
+                    <div class="concerns-list">
+                    @foreach (var concern in concerns)
+                    {
+                        var isExpanded = selectedConcernId == concern.Id;
+                        var hasCause = !string.IsNullOrWhiteSpace(concern.Cause);
+                        var hasCorrection = !string.IsNullOrWhiteSpace(concern.Correction);
+                        
+                        <div class="concern-card @(isExpanded ? "concern-card-expanded" : "")">
+                            <div class="concern-card-header" @onclick="() => ToggleConcernExpansion(concern.Id)">
+                                <div class="concern-card-title-section">
+                                    <div class="concern-title">@concern.Description</div>
+                                </div>
+                                <div class="concern-card-status-section">
+                                    @if (hasCause && hasCorrection)
+                                    {
+                                        <span class="concern-status-badge concern-status-complete">✓ Complete</span>
+                                    }
+                                    else if (hasCause || hasCorrection)
+                                    {
+                                        <span class="concern-status-badge concern-status-partial">In Progress</span>
+                                    }
+                                </div>
+                                <div class="concern-card-actions-section">
+                                    <div class="concern-card-menu-container">
+                                        <button class="concern-card-menu-btn" @onclick:stopPropagation="true" @onclick="@(async (MouseEventArgs e) => await ToggleConcernMenu(concern.Id, e))" title="More options">⋮</button>
+                                        @if (showConcernMenuId == concern.Id)
+                                        {
+                                            <div class="concern-card-menu-dropdown" id="concern-menu-@concern.Id">
+                                                <button class="concern-card-menu-item" @onclick:stopPropagation="true" @onclick="async () => { await DeleteConcern(concern); showConcernMenuId = null; StateHasChanged(); }">Delete</button>
+                                            </div>
+                    }
+                </div>
+                                    <button class="concern-card-expand-btn" @onclick:stopPropagation="true" @onclick="() => ToggleConcernExpansion(concern.Id)" title="@(isExpanded ? "Collapse" : "Expand")">
+                                        @(isExpanded ? "▲" : "▼")
+                                    </button>
+            </div>
+        </div>
+                            
+                            @if (isExpanded)
+                            {
+                                <div class="concern-card-content">
+                                    <div class="concern-fields">
+                                        <div class="concern-field-group">
+                                            <label class="concern-field-label">Concern</label>
+                                            <textarea class="concern-textarea" 
+                                                      @onclick:stopPropagation="true"
+                                                      @bind="concern.Description"
+                                                      @bind:event="oninput"
+                                                      @bind:after="@(() => DebounceConcernSave(concern))"
+                                                      placeholder="Enter concern..."></textarea>
+                                        </div>
+                                        <div class="concern-field-group">
+                                            <label class="concern-field-label">Cause</label>
+                                            <textarea class="concern-textarea" 
+                                                      @onclick:stopPropagation="true"
+                                                      @bind="concern.Cause"
+                                                      @bind:event="oninput"
+                                                      @bind:after="@(() => DebounceConcernSave(concern))"
+                                                      placeholder="Enter cause..."></textarea>
+                                        </div>
+                                        <div class="concern-field-group">
+                                            <label class="concern-field-label">Correction</label>
+                                            <textarea class="concern-textarea" 
+                                                      @onclick:stopPropagation="true"
+                                                      @bind="concern.Correction"
+                                                      @bind:event="oninput"
+                                                      @bind:after="@(() => DebounceConcernSave(concern))"
+                                                      placeholder="Enter correction..."></textarea>
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+                }
+            </div>
+        </div>
+
+        <!-- Total Hours -->
+        <div class="total-hours">
+            <span class="hours-label">Total Hrs :</span>
+            <span class="hours-value">2:35 / 3:10h</span>
+            <div class="hours-progress">
+                <div class="hours-progress-bar" style="width: 82%"></div>
+        </div>
+        </div>
+
+        <!-- Jobs/Inspections Container -->
+        <div class="jobs-container-card">
+            <div class="segmented-control">
+                <div class="segment-buttons">
+                    <button class="segment-btn @(activeTab == RoTab.Jobs ? "active" : "")" @onclick="() => SetActiveTab(RoTab.Jobs)">Jobs</button>
+                    <button class="segment-btn @(activeTab == RoTab.Inspections ? "active" : "")" @onclick="() => SetActiveTab(RoTab.Inspections)">Inspections</button>
+                    <button class="segment-btn @(activeTab == RoTab.DeclinedServices ? "active" : "")" @onclick="() => SetActiveTab(RoTab.DeclinedServices)">Declined services</button>
+                    <button class="segment-btn @(activeTab == RoTab.FRS ? "active" : "")" @onclick="() => SetActiveTab(RoTab.FRS)">FRS</button>
+                    <button class="segment-btn @(activeTab == RoTab.Orders ? "active" : "")" @onclick="() => SetActiveTab(RoTab.Orders)">Orders</button>
+                    <button class="segment-btn @(activeTab == RoTab.Notes ? "active" : "")" @onclick="() => SetActiveTab(RoTab.Notes)">Notes</button>
+                </div>
+                @if (activeTab == RoTab.Jobs)
+                {
+                    <button class="btn-add-estimate" @onclick="CreateNewJob">Add Job</button>
+                }
+            </div>
+            
+            @if (activeTab == RoTab.Jobs)
+            {
+                <div class="service-items-list">
+                    @if (!jobs.Any())
+                    {
+                        <div class="empty-state">No jobs added yet. Click "Add Job" to create one.</div>
+            }
+            else
+            {
+                        @foreach (var job in jobs)
+                    {
+                        var laborItems = job.Items.Where(i => i.Type == RepairOrderItemType.Labor).ToList();
+                        var partItems = job.Items.Where(i => i.Type == RepairOrderItemType.Part).ToList();
+                        var subtotal = job.Items.Sum(i => (i.Qty * i.UnitPrice * (1 - (i.Discount ?? 0))));
+                        var laborSubtotal = laborItems.Sum(i => (i.Qty * i.UnitPrice * (1 - (i.Discount ?? 0))));
+                        var partsSubtotal = partItems.Sum(i => (i.Qty * i.UnitPrice * (1 - (i.Discount ?? 0))));
+                        var totalHours = laborItems.Sum(i => i.Qty);
+                        
+                        var partsTaxRate = 0.08625m;
+                        var laborTaxRate = 0m;
+                        
+                        var jobKey = $"job_{job.Id}";
+                        if (!jobTaxStates.ContainsKey(jobKey))
+                        {
+                            jobTaxStates[jobKey] = new JobTaxState { LaborTaxEnabled = false, PartsTaxEnabled = true };
+                        }
+                        var taxState = jobTaxStates[jobKey];
+                        
+                        var laborTax = taxState.LaborTaxEnabled ? laborSubtotal * laborTaxRate : 0;
+                        var partsTax = taxState.PartsTaxEnabled ? partsSubtotal * partsTaxRate : 0;
+                        var totalTax = laborTax + partsTax;
+                        var jobTotal = subtotal + totalTax;
+                        
+                        var partsCost = partItems.Sum(i => i.Qty * (i.Cost ?? 0));
+                        var laborCost = laborSubtotal * 0.3m;
+                        var totalCost = partsCost + laborCost;
+                        var gpDollars = subtotal - totalCost;
+                        var gpPercent = subtotal > 0 ? (gpDollars / subtotal) * 100 : 0;
+                        var isExpanded = selectedJobId == job.Id;
+                        
+                        <div class="job-card @(isExpanded ? "job-card-expanded" : "")">
+                            <div class="job-card-header" @onclick="() => ToggleJobExpansion(job.Id)">
+                                <div class="job-card-title-section">
+                                    <div class="service-title">@job.Description</div>
+                                </div>
+                                @if (!isExpanded)
+                                {
+                                    <div class="service-summaries">
+                                        @if (laborItems.Any())
+                                        {
+                                            <span class="service-summary-item">
+                                                Labor: @laborItems.Sum(i => i.Qty)h @($"${laborItems.Sum(i => i.Qty * i.UnitPrice * (1 - (i.Discount ?? 0))):F2}")
+                                            </span>
+                                        }
+                                        @if (partItems.Any())
+                                        {
+                                            <span class="service-summary-item">
+                                                Parts: @partItems.Count() item(s) @($"${partItems.Sum(i => i.Qty * i.UnitPrice * (1 - (i.Discount ?? 0))):F2}")
+                                            </span>
+                                        }
+                                    </div>
+                                }
+                                <div class="job-card-actions-section">
+                                    <div class="job-card-price">$@jobTotal.ToString("F2")</div>
+                                    <div class="job-card-menu-container">
+                                        <button class="job-card-menu-btn" @onclick:stopPropagation="true" @onclick="@((MouseEventArgs e) => ToggleJobMenu(job.Id, e))" title="More options">⋮</button>
+                                        @if (showJobMenuId == job.Id)
+                                        {
+                                            <div class="job-card-menu-dropdown" id="job-menu-@job.Id">
+                                                <button class="job-card-menu-item" @onclick:stopPropagation="true" @onclick="async () => { await DeleteJob(job); showJobMenuId = null; StateHasChanged(); }">Delete</button>
+                                            </div>
+                                        }
+                                    </div>
+                                    <button class="job-card-expand-btn" @onclick:stopPropagation="true" @onclick="() => ToggleJobExpansion(job.Id)" title="@(isExpanded ? "Collapse" : "Expand")">
+                                        @(isExpanded ? "▲" : "▼")
+                                    </button>
+        </div>
+    </div>
+
+                            @if (isExpanded)
+                            {
+                                <div class="job-card-content">
+                                    <!-- Expanded Job Details -->
+                                    <div class="job-expanded-details">
+                                        <div class="job-expanded-header">
+                                            <div class="estimate-info">
+                                                Estimated: @job.CreatedAt.ToString("MMM d, yyyy h:mm tt") by @(repairOrder?.Customer?.FirstName ?? "User")
+        </div>
+    </div>
+
+                                        <div class="job-description-section">
+                                            <label class="description-label">Description</label>
+                                            <textarea class="job-description" 
+                                                      @onclick:stopPropagation="true"
+                                                      @oninput="@((ChangeEventArgs e) => { job.Description = e.Value?.ToString() ?? string.Empty; DebounceJobSave(job); })"
+                                                      placeholder="Sample description goes here. If no description is available, this would be blank">@job.Description</textarea>
+        </div>
+                                        
+                                        <div class="job-items-section">
+                                            <div class="section-header">
+                                                <span class="section-dot parts-dot">●</span>
+                                                <span class="section-title">Parts</span>
+                                                <button class="btn-add-item" @onclick:stopPropagation="true" @onclick="() => AddPartToJob(job)">+ Add Parts</button>
+                                            </div>
+                                            @if (partItems.Any())
+                                            {
+                                                <div class="items-table">
+                                                    <div class="items-table-header">
+                                                        <div class="item-col-status">Status</div>
+                                                        <div class="item-col-part-number">Part Number</div>
+                                                        <div class="item-col-brand">Brand</div>
+                                                        <div class="item-col-description">Description</div>
+                                                        <div class="item-col-qty">Qty</div>
+                                                        <div class="item-col-cost">Cost</div>
+                                                        <div class="item-col-retail">Retail</div>
+                                                        <div class="item-col-gp">GP%</div>
+                                                        <div class="item-col-total">Total</div>
+                                                        <div class="item-col-actions"></div>
+                                                    </div>
+                                                    @foreach (var part in partItems)
+                                                    {
+                                                        var currentRetailPrice = part.UnitPrice;
+                                                        var retailPrice = currentRetailPrice * (1 - (part.Discount ?? 0));
+                                                        var partTotal = part.Qty * retailPrice;
+                                                        var partGpPercent = GetPartGpPercent(part);
+                                                        <div class="items-table-row">
+                                                            <div class="item-col-status">
+                                                                <span class="status-available">✓ Available</span>
+                                                            </div>
+                                                            <div class="item-col-part-number">
+                                                                <input type="text" class="item-input" 
+                                                                       value="@(part.Code ?? string.Empty)" 
+                                                                       @onclick:stopPropagation="true"
+                                                                       @onchange="@((ChangeEventArgs e) => { part.Code = e.Value?.ToString(); DebounceItemSave(part); })" />
+                                                            </div>
+                                                            <div class="item-col-brand">
+                                                                <input type="text" class="item-input" 
+                                                                       value="@(part.Brand ?? string.Empty)" 
+                                                                       @onclick:stopPropagation="true"
+                                                                       @onchange="@((ChangeEventArgs e) => { part.Brand = e.Value?.ToString(); DebounceItemSave(part); })" />
+                                                            </div>
+                                                            <div class="item-col-description">
+                                                                <input type="text" class="item-input" 
+                                                                       value="@part.Description" 
+                                                                       @onclick:stopPropagation="true"
+                                                                       @onchange="@((ChangeEventArgs e) => { part.Description = e.Value?.ToString() ?? string.Empty; DebounceItemSave(part); })" />
+                                                            </div>
+                                                            <div class="item-col-qty">
+                                                                <input type="number" class="item-input" 
+                                                                       value="@part.Qty.ToString("F2")" 
+                                                                       step="0.01"
+                                                                       @onclick:stopPropagation="true"
+                                                                       @onchange="@((ChangeEventArgs e) => { if (decimal.TryParse(e.Value?.ToString(), out var val)) { part.Qty = val; DebounceItemSave(part); } })" />
+                                                            </div>
+                                                            <div class="item-col-cost">
+                                                                $<input type="number" class="item-input-inline" 
+                                                                       value="@(part.Cost?.ToString("F2") ?? "0.00")" 
+                                                                       step="0.01"
+                                                                       @onclick:stopPropagation="true"
+                                                                       @onchange="@(async (ChangeEventArgs e) => { 
+                                                                           if (decimal.TryParse(e.Value?.ToString(), out var val)) 
+                                                                           { 
+                                                                               part.Cost = val; 
+                                                                               await CalculateRetailFromCost(part); 
+                                                                               DebounceItemSave(part); 
+                                                                           } 
+                                                                           else if (string.IsNullOrEmpty(e.Value?.ToString()))
+                                                                           {
+                                                                               part.Cost = null;
+                                                                           }
+                                                                       })" />
+                                                            </div>
+                                                            <div class="item-col-retail">
+                                                                $<input type="number" class="item-input-inline" 
+                                                                       value="@currentRetailPrice.ToString("F2")" 
+                                                                       step="0.01"
+                                                                       @onclick:stopPropagation="true"
+                                                                       @onchange="@((ChangeEventArgs e) => { if (decimal.TryParse(e.Value?.ToString(), out var val)) { part.UnitPrice = val; DebounceItemSave(part); } })" />
+                                                            </div>
+                                                            <div class="item-col-gp">@partGpPercent</div>
+                                                            <div class="item-col-total">$@partTotal.ToString("F2")</div>
+                                                            <div class="item-col-actions">
+                                                                <button class="btn-item-delete" @onclick:stopPropagation="true" @onclick="() => DeleteJobItem(part, job)">×</button>
+                                                            </div>
+                                                        </div>
+                                                    }
+                                                </div>
+                                            }
+    </div>
+
+                                        <div class="job-items-section">
+                                            <div class="section-header">
+                                                <span class="section-dot labor-dot">●</span>
+                                                <span class="section-title">Labor</span>
+                                                <button class="btn-add-item" @onclick:stopPropagation="true" @onclick="() => AddLaborToJob(job)">+ Add Labor</button>
+                                            </div>
+                                            @if (laborItems.Any())
+                                            {
+                                                <div class="items-table">
+                                                    <div class="items-table-header labor-table-header">
+                                                        <div class="item-col-time">Time</div>
+                                                        <div class="item-col-description">Description</div>
+                                                        <div class="item-col-rate">Rate</div>
+                                                        <div class="item-col-extended">Extended</div>
+                                                        <div class="item-col-actions"></div>
+                                                    </div>
+                                                    @foreach (var labor in laborItems)
+                                                    {
+                                                        var laborExtended = labor.Qty * labor.UnitPrice * (1 - (labor.Discount ?? 0));
+                                                        <div class="items-table-row labor-table-row">
+                                                            <div class="item-col-time">
+                                                                <input type="number" class="item-input" 
+                                                                       value="@labor.Qty.ToString("F1")" 
+                                                                       step="0.1"
+                                                                       @onclick:stopPropagation="true"
+                                                                       @onchange="@((ChangeEventArgs e) => { if (decimal.TryParse(e.Value?.ToString(), out var val)) { labor.Qty = val; DebounceItemSave(labor); } })" />
+                                                                <span> hrs</span>
+                                                            </div>
+                                                            <div class="item-col-description">
+                                                                <input type="text" class="item-input" 
+                                                                       value="@labor.Description" 
+                                                                       @onclick:stopPropagation="true"
+                                                                       @onchange="@((ChangeEventArgs e) => { labor.Description = e.Value?.ToString() ?? string.Empty; DebounceItemSave(labor); })" />
+                                                            </div>
+                                                            <div class="item-col-rate">
+                                                                $<input type="number" class="item-input-inline" 
+                                                                       value="@labor.UnitPrice.ToString("F2")" 
+                                                                       step="0.01"
+                                                                       @onclick:stopPropagation="true"
+                                                                       @onchange="@((ChangeEventArgs e) => { if (decimal.TryParse(e.Value?.ToString(), out var val)) { labor.UnitPrice = val; DebounceItemSave(labor); } })" />
+                                                                <span> - Standard Labor Rate</span>
+                                                            </div>
+                                                            <div class="item-col-extended">$@laborExtended.ToString("F2")</div>
+                                                            <div class="item-col-actions">
+                                                                <button class="btn-item-delete" @onclick:stopPropagation="true" @onclick="() => DeleteJobItem(labor, job)">×</button>
+                                                            </div>
+    </div>
+                                                    }
+                                                </div>
+            }
+        </div>
+                                        
+                                        <!-- Job Metrics (at bottom) -->
+                                        <div class="job-metrics">
+                                            <span class="metric-gp-line">
+                                                GP% - @gpPercent.ToString("F2")%. GP$ - $@gpDollars.ToString("F2")
+                                            </span>
+                                            <span class="metric-breakdown">
+                                                Subtotal - $@subtotal.ToString("F2") | Taxes - $@totalTax.ToString("F2") | <span class="job-total-text">Job Total - $@jobTotal.ToString("F2")</span>
+                                            </span>
+    </div>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                        }
+                    }
+                </div>
+            }
+            else if (activeTab == RoTab.Inspections)
+            {
+                <div class="service-items-list">
+                    @if (!inspections.Any())
+                    {
+                        <div class="empty-state">No inspections added yet. Click "Add Inspection" to create one.</div>
+                    }
+                    else
+                    {
+                        @foreach (var inspection in inspections)
+                        {
+                            var isExpanded = selectedInspectionId == inspection.Id;
+                            var completedCount = inspection.Items.Count(i => i.IsCompleted);
+                            var totalCount = inspection.Items.Count;
+                            var okCount = inspection.Items.Count(i => i.Status == InspectionItemStatus.OK);
+                            var needsAttentionCount = inspection.Items.Count(i => i.Status == InspectionItemStatus.NeedsAttention);
+                            var criticalCount = inspection.Items.Count(i => i.Status == InspectionItemStatus.CriticalIssue);
+                            var progressPercent = totalCount > 0 ? (completedCount * 100.0 / totalCount) : 0;
+                            var lastUpdateText = inspection.UpdatedAt.HasValue 
+                                ? $"Last update: {GetTimeAgo(inspection.UpdatedAt.Value)}"
+                                : $"Created: {inspection.CreatedAt.ToString("MMM d, yyyy h:mm tt")}";
+                            
+                            <div class="job-card @(isExpanded ? "job-card-expanded" : "")">
+                                <div class="job-card-header" @onclick="() => ToggleInspectionExpansion(inspection.Id)">
+                                    <div class="job-card-title-section">
+                                        <div class="service-title">@inspection.Name</div>
+                                        @if (isExpanded)
+                                        {
+                                            <div class="inspection-header-info">
+                                                <div class="inspection-technician">
+                                                    @if (inspection.Technician != null)
+                                                    {
+                                                        <span>@inspection.Technician.FirstName @inspection.Technician.LastName</span>
+                                                    }
+                                                    else
+                                                    {
+                                                        <span class="text-muted">Unassigned</span>
+                                                    }
+                                                </div>
+                                                <div class="inspection-progress">
+                                                    <div class="progress-bar-container">
+                                                        <div class="progress-bar" style="width: @progressPercent%"></div>
+                                                    </div>
+                                                    <span class="progress-text">@completedCount/@totalCount</span>
+                                                </div>
+                                                <div class="inspection-dates">
+                                                    <div>Created: @inspection.CreatedAt.ToString("MMM d, yyyy h:mm tt")</div>
+                                                    @if (inspection.UpdatedAt.HasValue)
+                                                    {
+                                                        <div>@lastUpdateText</div>
+                                                    }
+                                                </div>
+                                                <div class="inspection-summary">
+                                                    <span class="summary-badge summary-ok">✔ @okCount</span>
+                                                    <span class="summary-badge summary-critical">⛔ @criticalCount</span>
+                                                    <span class="summary-badge summary-needs-attention">▲ @needsAttentionCount</span>
+                                                </div>
+                                            </div>
+                                        }
+                                    </div>
+                                    <div class="job-card-actions-section">
+                                        <div class="job-card-menu-container">
+                                            <button class="job-card-menu-btn" @onclick:stopPropagation="true" @onclick="@((MouseEventArgs e) => ToggleInspectionMenu(inspection.Id, e))" title="More options">⋮</button>
+                                            @if (showInspectionMenuId == inspection.Id)
+                                            {
+                                                <div class="job-card-menu-dropdown" id="inspection-menu-@inspection.Id">
+                                                    <button class="job-card-menu-item" @onclick:stopPropagation="true" @onclick="async () => { await DeleteInspection(inspection); showInspectionMenuId = null; StateHasChanged(); }">Delete</button>
+                                                </div>
+                                            }
+                                        </div>
+                                        <button class="job-card-expand-btn" @onclick:stopPropagation="true" @onclick="() => ToggleInspectionExpansion(inspection.Id)" title="@(isExpanded ? "Collapse" : "Expand")">
+                                            @(isExpanded ? "▲" : "▼")
+                                        </button>
+                                    </div>
+                                </div>
+                                
+                                @if (isExpanded)
+                                {
+                                    <div class="job-card-content">
+                                        <div class="inspection-items-table-container">
+                                            <table class="inspection-items-table">
+                                                <thead>
+                                                    <tr>
+                                                        <th class="col-checkbox"><input type="checkbox" @onchange="@((ChangeEventArgs e) => ToggleAllInspectionItems(inspection, e.Value?.ToString() == "True"))" /></th>
+                                                        <th class="col-item">Inspection Item</th>
+                                                        <th class="col-status">Status</th>
+                                                        <th class="col-images">Images</th>
+                                                        <th class="col-note">Technician note</th>
+                                                        <th class="col-recommendation">Service Recommendation</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    @foreach (var item in inspection.Items.OrderBy(i => i.SortOrder))
+                                                    {
+                                                        <tr class="inspection-item-row">
+                                                            <td class="col-checkbox">
+                                                                <input type="checkbox" checked="@item.IsCompleted" @onchange="@(async (ChangeEventArgs e) => { item.IsCompleted = e.Value?.ToString() == "True"; item.UpdatedAt = DateTimeOffset.UtcNow; await UpdateInspectionItem(item); })" />
+                                                            </td>
+                                                            <td class="col-item">@item.Name</td>
+                                                            <td class="col-status">
+                                                                <select class="status-select" value="@item.Status" @onchange="@(async (ChangeEventArgs e) => { if (Enum.TryParse<InspectionItemStatus>(e.Value?.ToString(), out var status)) { item.Status = status; item.UpdatedAt = DateTimeOffset.UtcNow; await UpdateInspectionItem(item); } })">
+                                                                    <option value="@InspectionItemStatus.NotInspectedYet">🛈 Not inspected yet</option>
+                                                                    <option value="@InspectionItemStatus.OK">✔ OK</option>
+                                                                    <option value="@InspectionItemStatus.NeedsAttention">▲ Needs attention</option>
+                                                                    <option value="@InspectionItemStatus.CriticalIssue">⛔ Critical issue</option>
+                                                                    <option value="@InspectionItemStatus.NotApplicable">🚫 Not applicable</option>
+                                                                </select>
+                                                            </td>
+                                                            <td class="col-images">
+                                                                <div class="inspection-images">
+                                                                    @foreach (var image in item.Images)
+                                                                    {
+                                                                        <img src="@image.FilePath" alt="@image.FileName" class="inspection-image-thumb" />
+                                                                    }
+                                                                    <button class="btn-add-image" @onclick="@(() => AddImageToItem(item))" title="Add image">+</button>
+                                                                </div>
+                                                            </td>
+                                                            <td class="col-note">
+                                                                <textarea class="inspection-note-input" 
+                                                                          @onclick:stopPropagation="true"
+                                                                          @bind="item.TechnicianNote"
+                                                                          @bind:event="oninput"
+                                                                          @bind:after="@(async () => { item.UpdatedAt = DateTimeOffset.UtcNow; await UpdateInspectionItem(item); })"
+                                                                          placeholder="N/A"></textarea>
+                                                            </td>
+                                                            <td class="col-recommendation">
+                                                                <textarea class="inspection-recommendation-input" 
+                                                                          @onclick:stopPropagation="true"
+                                                                          @bind="item.ServiceRecommendation"
+                                                                          @bind:event="oninput"
+                                                                          @bind:after="@(async () => { item.UpdatedAt = DateTimeOffset.UtcNow; await UpdateInspectionItem(item); })"
+                                                                          placeholder="N/A"></textarea>
+                                                            </td>
+                                                        </tr>
+                                                    }
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                        <div class="inspection-actions">
+                                            <button class="btn btn-primary" @onclick="@(() => AddSelectedToEstimate(inspection))">Add selected to estimate</button>
+                                        </div>
+                                    </div>
+                                }
+                            </div>
+                        }
+                    }
+                </div>
+            }
+        </div>
+        
+        <!-- Add Button Section -->
+        @if (activeTab == RoTab.Inspections)
+        {
+            <div class="add-estimate-section">
+                <button class="btn-add-estimate" @onclick="CreateNewInspection">Add Inspection</button>
+            </div>
+        }
+    </div>
+
+        <!-- Notes Section -->
+        @if (activeTab == RoTab.Notes)
+        {
+            <div class="notes-container-card">
+                <div class="notes-section">
+                    <div class="notes-group">
+                        <label class="notes-label">Internal notes</label>
+                        <textarea class="notes-textarea @(isInternalNotesFocused ? "notes-textarea-focused" : "")" 
+                                  placeholder="Enter internal notes..." 
+                                  value="@internalNotes"
+                                  @oninput="@((ChangeEventArgs e) => { internalNotes = e.Value?.ToString() ?? string.Empty; DebounceSave(); })"
+                                  @onfocus="() => isInternalNotesFocused = true"
+                                  @onblur="() => isInternalNotesFocused = false"></textarea>
+                    </div>
+                </div>
+            </div>
+        }
+
+    <!-- Aggregate Metrics and Authorize Section -->
+    @if (repairOrder != null)
+    {
+            <div class="ro-aggregate-metrics">
+                <div class="metrics-bar">
+                    <div class="metric-item">
+                        <div class="metric-label">GP%</div>
+                        <div class="metric-value">@GetAggregateGpPercent().ToString("F1")%</div>
+                    </div>
+                    
+                    <div class="metric-item">
+                        <div class="metric-label">Labor</div>
+                        <div class="metric-value">$@GetAggregateLabor().ToString("F2")</div>
+                    </div>
+                    
+                    <div class="metric-item">
+                        <div class="metric-label">Parts</div>
+                        <div class="metric-value">$@GetAggregateParts().ToString("F2")</div>
+                        @if (GetPartsCount() > 0)
+                        {
+                            <span class="metric-badge">@GetPartsCount()</span>
+                        }
+                    </div>
+                    
+                    <div class="metric-item">
+                        <div class="metric-label">Sublet</div>
+                        <div class="metric-value">$@GetAggregateSublet().ToString("F2")</div>
+                    </div>
+                    
+                    <div class="metric-item">
+                        <div class="metric-label">Fees</div>
+                        <div class="metric-value">$@GetAggregateFees().ToString("F2")</div>
+                    </div>
+                    
+                    <div class="metric-item">
+                        <div class="metric-label">Discounts</div>
+                        <div class="metric-value">$@GetAggregateDiscounts().ToString("F2")</div>
+                    </div>
+                    
+                    <div class="metric-item">
+                        <div class="metric-label">Subtotal</div>
+                        <div class="metric-value">$@GetAggregateSubtotal().ToString("F2")</div>
+                    </div>
+                    
+                    <div class="metric-item">
+                        <div class="metric-label">Taxes</div>
+                        <div class="metric-value">$@GetAggregateTaxes().ToString("F2")</div>
+                    </div>
+                    
+                    <div class="metric-item metric-total">
+                        <div class="metric-label">TOTAL</div>
+                        <div class="metric-value">$@GetAggregateTotal().ToString("F2")</div>
+                    </div>
+                
+                <div class="order-parts-section">
+                    <button class="btn-order-parts" @onclick="ShowOrderPartsModal">
+                        <span class="order-parts-icon">📦</span>
+                        <span>Order Parts</span>
+                    </button>
+                </div>
+                
+                <div class="authorize-section">
+                    <div class="authorize-dropdown-container">
+                        <button class="btn-authorize" @onclick:stopPropagation="true" @onclick="ToggleAuthorizeMenu">
+                            <span class="authorize-icon">💻</span>
+                            <span>AUTHORIZE</span>
+                            <span class="authorize-chevron">▼</span>
+                        </button>
+                        @if (showAuthorizeMenu)
+                        {
+                            <div class="authorize-dropdown">
+                                <button class="authorize-menu-item" @onclick:stopPropagation="true" @onclick="ApproveAll">
+                                    <span class="authorize-icon-small">✓</span>
+                                    Approve All
+                                </button>
+                                <button class="authorize-menu-item" @onclick:stopPropagation="true" @onclick="DeclineAll">
+                                    <span class="authorize-icon-small">✗</span>
+                                    Decline All
+                                </button>
+                            </div>
+                        }
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
+
+    <!-- Floating Action Button -->
+    <button class="fab-chat">💬</button>
+    
+    <!-- Customer Info Modal -->
+    @if (repairOrder != null)
+    {
+        <CustomerInfoModal IsVisible="@showCustomerInfoModal" 
+                           IsVisibleChanged="@((bool value) => showCustomerInfoModal = value)"
+                           Customer="@repairOrder.Customer"
+                           RoCount="@customerRoCount"
+                           LifetimeValue="@customerLifetimeValue" />
+        
+        <!-- Vehicle Info Modal -->
+        <VehicleInfoModal IsVisible="@showVehicleInfoModal"
+                         IsVisibleChanged="@((bool value) => showVehicleInfoModal = value)"
+                         Vehicle="@repairOrder.Vehicle"
+                         OnViewHistory="@ViewVehicleHistory"
+                         OnVehicleUpdated="@(async (Vehicle v) => { repairOrder = await RepairOrderService.GetByNumberAsync(Number); StateHasChanged(); })" />
+        
+        <!-- Order Parts Modal -->
+        <OrderPartsModal IsVisible="@showOrderPartsModal"
+                        IsVisibleChanged="@((bool value) => showOrderPartsModal = value)"
+                        RepairOrder="@repairOrder"
+                        OnPartsOrdered="OnPartsOrdered" />
+        
+        <!-- Parts Lookup Modal -->
+        <PartsLookupModal IsVisible="@showPartsLookupModal"
+                         IsVisibleChanged="@((bool value) => showPartsLookupModal = value)"
+                         RepairOrder="@repairOrder"
+                         Job="@selectedJobForPart"
+                         OnPartSelected="HandlePartSelected" />
+    }
+
+    @if (showInspectionTemplateModal)
+    {
+        <div class="modal-overlay" @onclick="CloseInspectionTemplateModal">
+            <div class="modal-content" @onclick:stopPropagation="true">
+                <div class="modal-header">
+                    <h3>Select Inspection Template</h3>
+                    <button class="modal-close" @onclick="CloseInspectionTemplateModal">×</button>
+                </div>
+                
+                <div class="modal-body">
+                    @if (inspectionTemplates.Any())
+                    {
+                        <div class="template-selection-list">
+                            @foreach (var template in inspectionTemplates)
+                            {
+                                <button class="template-selection-item" @onclick="() => SelectInspectionTemplate(template)">
+                                    <div class="template-selection-name">@template.Name</div>
+                                    @if (!string.IsNullOrEmpty(template.Description))
+                                    {
+                                        <div class="template-selection-description">@template.Description</div>
+                                    }
+                                </button>
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        <p>No inspection templates available. Please create templates in Settings first.</p>
+                    }
+                </div>
+            </div>
+        </div>
+    }
+}
+
+@code {
+    [Parameter] public string Number { get; set; } = string.Empty;
+
+    private RepairOrder? repairOrder;
+    private RoTab activeTab = RoTab.Jobs;
+    private string internalNotes = string.Empty;
+    private bool isInternalNotesFocused = false;
+    private System.Threading.Timer? saveTimer;
+    private readonly object saveLock = new object();
+    private System.Threading.Timer? jobSaveTimer;
+    private readonly object jobSaveLock = new object();
+    private System.Threading.Timer? itemSaveTimer;
+    private readonly object itemSaveLock = new object();
+    private bool showCustomerInfoModal = false;
+    private bool showVehicleInfoModal = false;
+    private bool showOrderPartsModal = false;
+    private bool showPartsLookupModal = false;
+    private Job? selectedJobForPart = null;
+    private int customerRoCount = 0;
+    private decimal customerLifetimeValue = 0;
+    private List<Job> jobs = new();
+    private List<Concern> concerns = new();
+    private List<Inspection> inspections = new();
+    private Dictionary<string, JobTaxState> jobTaxStates = new();
+    private long? selectedJobId = null;
+    private long? selectedConcernId = null;
+    private long? selectedInspectionId = null;
+    private long? showJobMenuId = null;
+    private long? showConcernMenuId = null;
+    private long? showInspectionMenuId = null;
+    private bool showInspectionTemplateModal = false;
+    private List<InspectionTemplateModel> inspectionTemplates = new();
+    private System.Threading.Timer? concernSaveTimer;
+    private readonly object concernSaveLock = new object();
+    private bool showAuthorizeMenu = false;
+
+    private class JobTaxState
+    {
+        public bool LaborTaxEnabled { get; set; }
+        public bool PartsTaxEnabled { get; set; }
+    }
+
+    private enum RoTab
+    {
+        Jobs,
+        Inspections,
+        DeclinedServices,
+        FRS,
+        Orders,
+        Notes
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!string.IsNullOrEmpty(Number))
+        {
+            repairOrder = await RepairOrderService.GetByNumberAsync(Number);
+            if (repairOrder != null)
+            {
+                internalNotes = repairOrder.Notes ?? string.Empty;
+                
+                if (repairOrder.CustomerId > 0)
+                {
+                    await LoadCustomerStats();
+                }
+                
+                await LoadJobsAsync();
+                await LoadConcernsAsync();
+                await LoadInspectionsAsync();
+            }
+            StateHasChanged();
+        }
+    }
+
+    private DotNetObjectReference<RoDetail>? dotNetRef;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            dotNetRef = DotNetObjectReference.Create(this);
+            await JSRuntime.InvokeVoidAsync("eval", @"
+                (function() {
+                    window.setupMenuClickOutside = function(dotNetRef) {
+                        document.addEventListener('click', function(event) {
+                            var target = event.target;
+                            var jobMenu = document.querySelector('.job-card-menu-dropdown');
+                            var concernMenu = document.querySelector('.concern-card-menu-dropdown');
+                            var authorizeMenu = document.querySelector('.authorize-dropdown');
+                            
+                            if (!jobMenu && !concernMenu && !authorizeMenu) {
+                                return;
+                            }
+                            
+                            var jobMenuBtn = event.target.closest('.job-card-menu-btn');
+                            var concernMenuBtn = event.target.closest('.concern-card-menu-btn');
+                            var jobMenuContainer = event.target.closest('.job-card-menu-container');
+                            var concernMenuContainer = event.target.closest('.concern-card-menu-container');
+                            var authorizeBtn = event.target.closest('.btn-authorize');
+                            var authorizeDropdown = event.target.closest('.authorize-dropdown');
+                            var authorizeContainer = event.target.closest('.authorize-dropdown-container');
+                            
+                            if (jobMenu && !jobMenu.contains(target) && !jobMenuBtn && !jobMenuContainer) {
+                                dotNetRef.invokeMethodAsync('CloseJobMenu');
+                            }
+                            if (concernMenu && !concernMenu.contains(target) && !concernMenuBtn && !concernMenuContainer) {
+                                dotNetRef.invokeMethodAsync('CloseConcernMenu');
+                            }
+                            if (authorizeMenu && !authorizeMenu.contains(target) && !authorizeBtn && !authorizeContainer) {
+                                dotNetRef.invokeMethodAsync('CloseAuthorizeMenu');
+                            }
+                        });
+                    };
+                })();
+            ");
+            await JSRuntime.InvokeVoidAsync("setupMenuClickOutside", dotNetRef);
+        }
+    }
+
+    [JSInvokable]
+    public async Task CloseJobMenu()
+    {
+        showJobMenuId = null;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public async Task CloseConcernMenu()
+    {
+        showConcernMenuId = null;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public async Task CloseAuthorizeMenu()
+    {
+        showAuthorizeMenu = false;
+        await InvokeAsync(StateHasChanged);
+    }
+    
+    private async Task LoadCustomerStats()
+    {
+        if (repairOrder?.CustomerId > 0)
+        {
+            var ros = await RepairOrderService.GetByCustomerIdAsync(repairOrder.CustomerId);
+            customerRoCount = ros.Count;
+            
+            // Calculate lifetime value from repair order items
+            decimal total = 0;
+            foreach (var ro in ros)
+            {
+                if (ro.Items != null)
+                {
+                    foreach (var item in ro.Items)
+                    {
+                        var itemTotal = item.Qty * item.UnitPrice;
+                        if (item.Discount.HasValue)
+                        {
+                            itemTotal *= (1 - item.Discount.Value);
+                        }
+                        total += itemTotal;
+                    }
+                }
+            }
+            customerLifetimeValue = total;
+        }
+    }
+    
+    private async Task ShowCustomerInfoModal()
+    {
+        if (repairOrder?.CustomerId > 0)
+        {
+            await LoadCustomerStats();
+            showCustomerInfoModal = true;
+            StateHasChanged();
+        }
+    }
+    
+    private void ShowVehicleInfoModal()
+    {
+        if (repairOrder?.Vehicle != null)
+        {
+            showVehicleInfoModal = true;
+            StateHasChanged();
+        }
+    }
+
+    private void ShowOrderPartsModal()
+    {
+        showOrderPartsModal = true;
+        StateHasChanged();
+    }
+
+    private async Task OnPartsOrdered()
+    {
+        if (repairOrder != null)
+        {
+            repairOrder = await RepairOrderService.GetByNumberAsync(Number);
+            await LoadJobsAsync();
+            StateHasChanged();
+        }
+    }
+    
+    private void ViewVehicleHistory()
+    {
+        if (repairOrder?.VehicleId > 0)
+        {
+            Navigation.NavigateTo($"/customers/{repairOrder.CustomerId}");
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (saveLock)
+        {
+            saveTimer?.Dispose();
+        }
+        lock (jobSaveLock)
+        {
+            jobSaveTimer?.Dispose();
+        }
+        lock (itemSaveLock)
+        {
+            itemSaveTimer?.Dispose();
+        }
+        lock (concernSaveLock)
+        {
+            concernSaveTimer?.Dispose();
+        }
+        dotNetRef?.Dispose();
+    }
+
+
+    private void DebounceSave()
+    {
+        lock (saveLock)
+        {
+            saveTimer?.Dispose();
+            saveTimer = new System.Threading.Timer(async _ => await SaveNotes(), null, 1000, Timeout.Infinite);
+        }
+    }
+
+    private async Task SaveNotes()
+    {
+        if (repairOrder == null) return;
+
+        try
+        {
+            repairOrder.Notes = internalNotes;
+            await RepairOrderService.UpdateAsync(repairOrder);
+        }
+        catch
+        {
+            // Silently fail - autosave should not interrupt user experience
+        }
+    }
+
+    private void SetActiveTab(RoTab tab)
+    {
+        activeTab = tab;
+        StateHasChanged();
+    }
+
+    private async Task LoadJobsAsync()
+    {
+        if (repairOrder != null)
+        {
+            jobs = await JobService.GetJobsByRepairOrderIdAsync(repairOrder.Id);
+        }
+    }
+
+    private async Task LoadConcernsAsync()
+    {
+        if (repairOrder != null)
+        {
+            concerns = await ConcernService.GetConcernsByRepairOrderIdAsync(repairOrder.Id);
+        }
+    }
+
+    private async Task LoadInspectionsAsync()
+    {
+        if (repairOrder != null)
+        {
+            inspections = await InspectionService.GetInspectionsByRepairOrderIdAsync(repairOrder.Id);
+        }
+    }
+
+    private async Task LoadInspectionTemplatesAsync()
+    {
+        var templatesJson = await SettingsService.GetValueAsync("InspectionTemplates");
+        if (!string.IsNullOrEmpty(templatesJson))
+        {
+            try
+            {
+                var options = new JsonSerializerOptions
+                {
+                    PropertyNameCaseInsensitive = true
+                };
+                var deserialized = JsonSerializer.Deserialize<List<InspectionTemplateModel>>(templatesJson, options);
+                inspectionTemplates = deserialized?.Where(t => !string.IsNullOrWhiteSpace(t.Name)).ToList() ?? new();
+            }
+            catch (Exception)
+            {
+                // Log error but don't show to user - just use empty list
+                inspectionTemplates = new();
+            }
+        }
+        else
+        {
+            inspectionTemplates = new();
+        }
+    }
+
+    private async Task CreateNewConcern()
+    {
+        if (repairOrder == null) return;
+        
+        var newConcern = new Concern
+        {
+            RepairOrderId = repairOrder.Id,
+            Description = string.Empty,
+            Cause = string.Empty,
+            Correction = string.Empty
+        };
+        
+        await ConcernService.CreateAsync(newConcern);
+        await LoadConcernsAsync();
+        
+        selectedConcernId = newConcern.Id;
+        showConcernMenuId = null;
+        StateHasChanged();
+    }
+
+    private void ToggleConcernExpansion(long concernId)
+    {
+        if (selectedConcernId == concernId)
+        {
+            selectedConcernId = null;
+        }
+        else
+        {
+            selectedConcernId = concernId;
+        }
+        StateHasChanged();
+    }
+
+    private async Task ToggleConcernMenu(long concernId, MouseEventArgs e)
+    {
+        if (showConcernMenuId == concernId)
+        {
+            showConcernMenuId = null;
+        }
+        else
+        {
+            showConcernMenuId = concernId;
+            await Task.Delay(10);
+            await JSRuntime.InvokeVoidAsync("eval", $@"
+                var menu = document.getElementById('concern-menu-{concernId}');
+                if (menu) {{
+                    menu.style.left = '{e.ClientX}px';
+                    menu.style.top = '{e.ClientY}px';
+                }}
+            ");
+        }
+        StateHasChanged();
+    }
+
+    private async Task DeleteConcern(Concern concern)
+    {
+        if (await JSRuntime.InvokeAsync<bool>("confirm", $"Are you sure you want to delete this concern?"))
+        {
+            await ConcernService.DeleteAsync(concern.Id);
+            if (selectedConcernId == concern.Id)
+            {
+                selectedConcernId = null;
+            }
+            if (showConcernMenuId == concern.Id)
+            {
+                showConcernMenuId = null;
+            }
+            await LoadConcernsAsync();
+            StateHasChanged();
+        }
+    }
+
+    private void DebounceConcernSave(Concern concern)
+    {
+        lock (concernSaveLock)
+        {
+            concernSaveTimer?.Dispose();
+            concernSaveTimer = new System.Threading.Timer(async _ =>
+            {
+                await InvokeAsync(async () =>
+                {
+                    await ConcernService.UpdateAsync(concern);
+                    await LoadConcernsAsync();
+                    await InvokeAsync(StateHasChanged);
+                });
+            }, null, 1000, Timeout.Infinite);
+        }
+    }
+
+    private void ToggleJobExpansion(long jobId)
+    {
+        if (selectedJobId == jobId)
+        {
+            selectedJobId = null;
+        }
+        else
+        {
+            selectedJobId = jobId;
+        }
+        showJobMenuId = null;
+        StateHasChanged();
+    }
+
+    private async Task ToggleJobMenu(long jobId, MouseEventArgs e)
+    {
+        if (showJobMenuId == jobId)
+        {
+            showJobMenuId = null;
+        }
+        else
+        {
+            showJobMenuId = jobId;
+            await Task.Delay(10);
+            await JSRuntime.InvokeVoidAsync("eval", $@"
+                var menu = document.getElementById('job-menu-{jobId}');
+                if (menu) {{
+                    var button = menu.previousElementSibling;
+                    if (button) {{
+                        var rect = button.getBoundingClientRect();
+                        menu.style.top = (rect.bottom + 4) + 'px';
+                        menu.style.right = (window.innerWidth - rect.right) + 'px';
+                    }}
+                }}
+            ");
+        }
+        StateHasChanged();
+    }
+
+    private async Task CreateNewJob()
+    {
+        if (repairOrder == null) return;
+        
+        var newJob = new Job
+        {
+            RepairOrderId = repairOrder.Id,
+            Description = "New Job"
+        };
+        
+        await JobService.CreateAsync(newJob);
+        await LoadJobsAsync();
+        
+        selectedJobId = newJob.Id;
+        StateHasChanged();
+    }
+
+    private async Task CreateNewInspection()
+    {
+        if (repairOrder == null) return;
+        
+        // Reload templates to ensure we have the latest data
+        await LoadInspectionTemplatesAsync();
+        
+        if (!inspectionTemplates.Any())
+        {
+            await JSRuntime.InvokeVoidAsync("alert", "No inspection templates available. Please create templates in Settings first.");
+            return;
+        }
+        
+        showInspectionTemplateModal = true;
+        StateHasChanged();
+    }
+
+    private async Task SelectInspectionTemplate(InspectionTemplateModel template)
+    {
+        if (repairOrder == null) return;
+        
+        var newInspection = new Inspection
+        {
+            RepairOrderId = repairOrder.Id,
+            Name = template.Name,
+            Description = template.Description,
+            TemplateId = template.Id,
+            Items = new List<InspectionItem>()
+        };
+        
+        // Create inspection items from template groups and items
+        int sortOrder = 0;
+        foreach (var group in template.Groups)
+        {
+            foreach (var item in group.Items)
+            {
+                newInspection.Items.Add(new InspectionItem
+                {
+                    Name = item.Name,
+                    GroupName = group.Name,
+                    Status = InspectionItemStatus.NotInspectedYet,
+                    SortOrder = sortOrder++,
+                    CreatedAt = DateTimeOffset.UtcNow
+                });
+            }
+        }
+        
+        await InspectionService.CreateAsync(newInspection);
+        await LoadInspectionsAsync();
+        
+        selectedInspectionId = newInspection.Id;
+        showInspectionTemplateModal = false;
+        StateHasChanged();
+    }
+
+    private void CloseInspectionTemplateModal()
+    {
+        showInspectionTemplateModal = false;
+        StateHasChanged();
+    }
+
+    private void ToggleInspectionExpansion(long inspectionId)
+    {
+        if (selectedInspectionId == inspectionId)
+        {
+            selectedInspectionId = null;
+        }
+        else
+        {
+            selectedInspectionId = inspectionId;
+        }
+        StateHasChanged();
+    }
+
+    private async Task DeleteInspection(Inspection inspection)
+    {
+        if (await JSRuntime.InvokeAsync<bool>("confirm", $"Are you sure you want to delete this inspection: {inspection.Name}?"))
+        {
+            await InspectionService.DeleteAsync(inspection.Id);
+            if (selectedInspectionId == inspection.Id)
+            {
+                selectedInspectionId = null;
+            }
+            await LoadInspectionsAsync();
+            StateHasChanged();
+        }
+    }
+
+    private async Task ToggleInspectionMenu(long inspectionId, MouseEventArgs e)
+    {
+        if (showInspectionMenuId == inspectionId)
+        {
+            showInspectionMenuId = null;
+        }
+        else
+        {
+            showInspectionMenuId = inspectionId;
+            await Task.Delay(10);
+            await JSRuntime.InvokeVoidAsync("eval", $@"
+                var menu = document.getElementById('inspection-menu-{inspectionId}');
+                if (menu) {{
+                    var button = menu.previousElementSibling;
+                    if (button) {{
+                        var rect = button.getBoundingClientRect();
+                        menu.style.top = (rect.bottom + 4) + 'px';
+                        menu.style.right = (window.innerWidth - rect.right) + 'px';
+                    }}
+                }}
+            ");
+        }
+        StateHasChanged();
+    }
+
+    private string GetTimeAgo(DateTimeOffset dateTime)
+    {
+        return DateTimeFormatter.FormatTimeAgo(dateTime, shortFormat: false);
+    }
+
+    private async Task UpdateInspectionItem(InspectionItem item)
+    {
+        try
+        {
+            item.UpdatedAt = DateTimeOffset.UtcNow;
+            _db.InspectionItems.Update(item);
+            await _db.SaveChangesAsync();
+            
+            // Update parent inspection
+            var inspection = await InspectionService.GetByIdAsync(item.InspectionId);
+            if (inspection != null)
+            {
+                inspection.UpdatedAt = DateTimeOffset.UtcNow;
+                await InspectionService.UpdateAsync(inspection);
+            }
+        }
+        catch
+        {
+            // Silently fail - autosave should not interrupt user experience
+        }
+    }
+
+    private void ToggleAllInspectionItems(Inspection inspection, bool isChecked)
+    {
+        foreach (var item in inspection.Items)
+        {
+            item.IsCompleted = isChecked;
+            item.UpdatedAt = DateTimeOffset.UtcNow;
+            _ = UpdateInspectionItem(item);
+        }
+    }
+
+    private void AddImageToItem(InspectionItem item)
+    {
+        // TODO: Implement image upload
+        // For now, this is a placeholder
+    }
+
+    private void AddSelectedToEstimate(Inspection inspection)
+    {
+        // TODO: Implement adding selected items to estimate
+        // For now, this is a placeholder
+    }
+
+    private async Task DeleteJob(Job job)
+    {
+        if (await JSRuntime.InvokeAsync<bool>("confirm", $"Are you sure you want to delete this job: {job.Description}?"))
+        {
+            await JobService.DeleteAsync(job.Id);
+            if (selectedJobId == job.Id)
+            {
+                selectedJobId = null;
+            }
+            await LoadJobsAsync();
+            StateHasChanged();
+        }
+    }
+
+    private void AddPartToJob(Job job)
+    {
+        selectedJobForPart = job;
+        showPartsLookupModal = true;
+        StateHasChanged();
+    }
+
+    private async Task HandlePartSelected(RepairOrderItem item)
+    {
+        if (selectedJobForPart == null) return;
+
+        var jobWithItems = await JobService.GetByIdAsync(selectedJobForPart.Id);
+        if (jobWithItems == null) return;
+        
+        jobWithItems.Items.Add(item);
+        await JobService.UpdateAsync(jobWithItems);
+        await LoadJobsAsync();
+        
+        selectedJobForPart = null;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task AddLaborToJob(Job job)
+    {
+        var jobWithItems = await JobService.GetByIdAsync(job.Id);
+        if (jobWithItems == null) return;
+        
+        var defaultRate = await GetDefaultLaborRateAsync();
+        
+        var newLabor = new RepairOrderItem
+        {
+            RepairOrderId = jobWithItems.RepairOrderId,
+            JobId = jobWithItems.Id,
+            Type = RepairOrderItemType.Labor,
+            Description = string.Empty,
+            Qty = 0,
+            UnitPrice = defaultRate,
+            Discount = null
+        };
+        
+        jobWithItems.Items.Add(newLabor);
+        await JobService.UpdateAsync(jobWithItems);
+        await LoadJobsAsync();
+        StateHasChanged();
+    }
+
+    private async Task<decimal> GetDefaultLaborRateAsync()
+    {
+        var ratesJson = await SettingsService.GetValueAsync("LaborRates");
+        if (!string.IsNullOrEmpty(ratesJson))
+        {
+            try
+            {
+                var rates = JsonSerializer.Deserialize<List<LaborRateModel>>(ratesJson);
+                if (rates != null && rates.Any())
+                {
+                    var retailRate = rates.FirstOrDefault(r => r.Name.Equals("Retail", StringComparison.OrdinalIgnoreCase));
+                    if (retailRate != null)
+                    {
+                        return retailRate.Rate;
+                    }
+                    return rates.First().Rate;
+                }
+                }
+                catch
+                {
+                    // Use default rate if deserialization fails
+                }
+        }
+        return 158.40m;
+    }
+
+    private class LaborRateModel
+    {
+        public string Name { get; set; } = string.Empty;
+        public decimal Rate { get; set; }
+    }
+
+    private async Task DeleteJobItem(RepairOrderItem item, Job job)
+    {
+        job.Items.Remove(item);
+        await JobService.UpdateAsync(job);
+        await LoadJobsAsync();
+        StateHasChanged();
+    }
+
+    private void DebounceJobSave(Job job)
+    {
+        lock (jobSaveLock)
+        {
+            jobSaveTimer?.Dispose();
+            jobSaveTimer = new System.Threading.Timer(async _ =>
+            {
+                await InvokeAsync(async () =>
+                {
+                    await JobService.UpdateAsync(job);
+                    await LoadJobsAsync();
+                    await InvokeAsync(StateHasChanged);
+                });
+            }, null, 1000, Timeout.Infinite);
+        }
+    }
+
+    private void DebounceItemSave(RepairOrderItem item)
+    {
+        lock (itemSaveLock)
+        {
+            itemSaveTimer?.Dispose();
+            itemSaveTimer = new System.Threading.Timer(async _ =>
+            {
+                await InvokeAsync(async () =>
+                {
+                    var job = jobs.FirstOrDefault(j => j.Items.Any(i => i.Id == item.Id));
+                    if (job != null)
+                    {
+                        var jobWithItems = await JobService.GetByIdAsync(job.Id);
+                        if (jobWithItems != null)
+                        {
+                            var itemToUpdate = jobWithItems.Items.FirstOrDefault(i => i.Id == item.Id);
+                            if (itemToUpdate != null)
+                            {
+                                itemToUpdate.Code = item.Code;
+                                itemToUpdate.Brand = item.Brand;
+                                itemToUpdate.Description = item.Description;
+                                itemToUpdate.Qty = item.Qty;
+                                itemToUpdate.Cost = item.Cost;
+                                itemToUpdate.UnitPrice = item.UnitPrice;
+                            }
+                            await JobService.UpdateAsync(jobWithItems);
+                            await LoadJobsAsync();
+                            await InvokeAsync(StateHasChanged);
+                        }
+                    }
+                });
+            }, null, 1000, Timeout.Infinite);
+        }
+    }
+
+    private async Task CalculateRetailFromCost(RepairOrderItem part)
+    {
+        if (!part.Cost.HasValue || part.Cost.Value <= 0)
+        {
+            return;
+        }
+
+        var matricesJson = await SettingsService.GetValueAsync("PricingMatrices");
+        List<PricingMatrixModel> matrices;
+        
+        if (string.IsNullOrEmpty(matricesJson))
+        {
+            matrices = GetDefaultPricingMatrix();
+        }
+        else
+        {
+            try
+            {
+                var options = new JsonSerializerOptions
+                {
+                    PropertyNameCaseInsensitive = true
+                };
+                
+                var deserialized = JsonSerializer.Deserialize<List<PricingMatrixModel>>(matricesJson, options);
+                matrices = deserialized ?? GetDefaultPricingMatrix();
+                if (!matrices.Any())
+                {
+                    matrices = GetDefaultPricingMatrix();
+                }
+            }
+            catch
+            {
+                matrices = GetDefaultPricingMatrix();
+            }
+        }
+
+        try
+        {
+            var matrix = matrices.First();
+            var cost = part.Cost.Value;
+            decimal? retailPrice = null;
+
+            if (matrix.PricingMethod == PricingMethod.Multiplier)
+            {
+                var tier = matrix.Tiers.FirstOrDefault(t => 
+                    cost >= t.StartPrice && 
+                    (t.EndPrice == null || cost <= t.EndPrice.Value));
+                
+                if (tier != null && tier.Multiplier.HasValue)
+                {
+                    retailPrice = cost * tier.Multiplier.Value;
+                }
+            }
+            else if (matrix.PricingMethod == PricingMethod.GrossProfit)
+            {
+                var tier = matrix.Tiers.FirstOrDefault(t => 
+                    cost >= t.StartPrice && 
+                    (t.EndPrice == null || cost <= t.EndPrice.Value));
+                
+                if (tier != null && tier.GrossProfitPercent.HasValue)
+                {
+                    // Retail = Cost / (1 - GP%)
+                    var gp = tier.GrossProfitPercent.Value / 100;
+                    if (gp < 1 && gp >= 0)
+                    {
+                        retailPrice = cost / (1 - gp);
+                    }
+                }
+            }
+            else if (matrix.PricingMethod == PricingMethod.Markup)
+            {
+                if (matrix.MarkupType == MarkupType.Simple)
+                {
+                    var tier = matrix.Tiers.FirstOrDefault(t => 
+                        cost >= t.StartPrice && 
+                        (t.EndPrice == null || cost <= t.EndPrice.Value));
+                    
+                    if (tier != null && tier.MarkupPercent.HasValue)
+                    {
+                        // Retail = Cost * (1 + Markup%)
+                        retailPrice = cost * (1 + tier.MarkupPercent.Value / 100);
+                    }
+                }
+                else // Compound
+                {
+                    // For compound, apply all markups that the cost falls into
+                    var applicableTiers = matrix.Tiers.Where(t => 
+                        cost >= t.StartPrice && 
+                        (t.EndPrice == null || cost <= t.EndPrice.Value)).ToList();
+                    
+                    if (applicableTiers.Any())
+                    {
+                        retailPrice = cost;
+                        foreach (var tier in applicableTiers)
+                        {
+                            if (tier.MarkupPercent.HasValue)
+                            {
+                                retailPrice = retailPrice.Value * (1 + tier.MarkupPercent.Value / 100);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (retailPrice.HasValue)
+            {
+                part.UnitPrice = Math.Round(retailPrice.Value, 2, MidpointRounding.AwayFromZero);
+                
+                var job = jobs.FirstOrDefault(j => j.Items.Any(i => i.Id == part.Id || (i.Id == 0 && part.Id == 0 && ReferenceEquals(i, part))));
+                if (job != null)
+                {
+                    var itemInJob = job.Items.FirstOrDefault(i => i.Id == part.Id || (i.Id == 0 && part.Id == 0 && ReferenceEquals(i, part)));
+                    if (itemInJob != null)
+                    {
+                        itemInJob.UnitPrice = part.UnitPrice;
+                    }
+                }
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch
+        {
+            // Silently fail - pricing calculation should not interrupt user experience
+        }
+    }
+
+    private class PricingMatrixModel
+    {
+        public string Name { get; set; } = string.Empty;
+        public PricingMethod PricingMethod { get; set; }
+        public MarkupType MarkupType { get; set; }
+        public List<PricingTierModel> Tiers { get; set; } = new();
+    }
+
+    private class PricingTierModel
+    {
+        public decimal StartPrice { get; set; }
+        public decimal? EndPrice { get; set; }
+        public decimal? Multiplier { get; set; }
+        public decimal? GrossProfitPercent { get; set; }
+        public decimal? MarkupPercent { get; set; }
+    }
+
+    private enum PricingMethod
+    {
+        Multiplier,
+        GrossProfit,
+        Markup
+    }
+
+    private enum MarkupType
+    {
+        Simple,
+        Compound
+    }
+
+    private class InspectionTemplateModel
+    {
+        public long Id { get; set; }
+        public string Name { get; set; } = string.Empty;
+        public string Description { get; set; } = string.Empty;
+        public List<InspectionTemplateGroupModel> Groups { get; set; } = new();
+    }
+
+    private class InspectionTemplateGroupModel
+    {
+        public long Id { get; set; }
+        public string Name { get; set; } = string.Empty;
+        public List<InspectionTemplateItemModel> Items { get; set; } = new();
+    }
+
+    private class InspectionTemplateItemModel
+    {
+        public long Id { get; set; }
+        public string Name { get; set; } = string.Empty;
+        public string? Notes { get; set; }
+    }
+
+    private List<PricingMatrixModel> GetDefaultPricingMatrix()
+    {
+        return new List<PricingMatrixModel>
+        {
+            new PricingMatrixModel
+            {
+                Name = "Default Parts Pricing",
+                PricingMethod = PricingMethod.Multiplier,
+                MarkupType = MarkupType.Simple,
+                Tiers = new List<PricingTierModel>
+                {
+                    new() { StartPrice = 0, EndPrice = 2.01m, Multiplier = 10.00m },
+                    new() { StartPrice = 2.02m, EndPrice = 10.01m, Multiplier = 6.67m },
+                    new() { StartPrice = 10.02m, EndPrice = 30.01m, Multiplier = 5.00m },
+                    new() { StartPrice = 30.02m, EndPrice = 60.01m, Multiplier = 4.00m },
+                    new() { StartPrice = 60.02m, EndPrice = 120.01m, Multiplier = 3.13m },
+                    new() { StartPrice = 120.02m, EndPrice = 250.01m, Multiplier = 2.63m },
+                    new() { StartPrice = 250.02m, EndPrice = 450.00m, Multiplier = 2.44m },
+                    new() { StartPrice = 450.01m, EndPrice = 2500.00m, Multiplier = 2.00m },
+                    new() { StartPrice = 2500.01m, EndPrice = null, Multiplier = 1.92m }
+                }
+            }
+        };
+    }
+
+    private string GetRoNumberDisplay()
+    {
+        if (repairOrder == null || string.IsNullOrEmpty(repairOrder.Number))
+        {
+            return Number;
+        }
+
+        var number = repairOrder.Number;
+        if (number.StartsWith("RO-", StringComparison.OrdinalIgnoreCase))
+        {
+            return number.Substring(3);
+        }
+        
+        return number;
+    }
+
+    private string GetPageTitle()
+    {
+        if (repairOrder == null)
+        {
+            return $"RO {Number} - Catalyst";
+        }
+
+        var roNumber = GetRoNumberDisplay();
+        var parts = new List<string> { $"RO {roNumber}" };
+
+        if (repairOrder.Customer != null)
+        {
+            var customerName = $"{repairOrder.Customer.FirstName} {repairOrder.Customer.LastName}".Trim();
+            if (!string.IsNullOrEmpty(customerName))
+            {
+                parts.Add(customerName);
+            }
+        }
+
+        if (repairOrder.Vehicle != null)
+        {
+            var vehicleParts = new List<string>();
+            if (repairOrder.Vehicle.Year.HasValue)
+            {
+                vehicleParts.Add(repairOrder.Vehicle.Year.Value.ToString());
+            }
+            if (!string.IsNullOrEmpty(repairOrder.Vehicle.Make))
+            {
+                vehicleParts.Add(repairOrder.Vehicle.Make);
+            }
+            if (!string.IsNullOrEmpty(repairOrder.Vehicle.Model))
+            {
+                vehicleParts.Add(repairOrder.Vehicle.Model);
+            }
+            if (!string.IsNullOrEmpty(repairOrder.Vehicle.Trim))
+            {
+                vehicleParts.Add(repairOrder.Vehicle.Trim);
+            }
+
+            if (vehicleParts.Any())
+            {
+                parts.Add(string.Join(" ", vehicleParts));
+            }
+        }
+
+        return string.Join(" - ", parts) + " - Catalyst";
+    }
+
+    private decimal GetAggregateLabor()
+    {
+        if (repairOrder == null) return 0;
+        return jobs.SelectMany(j => j.Items)
+            .Where(i => i.Type == RepairOrderItemType.Labor)
+            .Sum(i => i.Qty * i.UnitPrice * (1 - (i.Discount ?? 0)));
+    }
+
+    private decimal GetAggregateParts()
+    {
+        if (repairOrder == null) return 0;
+        return jobs.SelectMany(j => j.Items)
+            .Where(i => i.Type == RepairOrderItemType.Part)
+            .Sum(i => i.Qty * i.UnitPrice * (1 - (i.Discount ?? 0)));
+    }
+
+    private int GetPartsCount()
+    {
+        if (repairOrder == null) return 0;
+        return jobs.SelectMany(j => j.Items)
+            .Where(i => i.Type == RepairOrderItemType.Part)
+            .Count();
+    }
+
+    private decimal GetAggregateSublet()
+    {
+        return 0;
+    }
+
+    private decimal GetAggregateFees()
+    {
+        if (repairOrder == null) return 0;
+        return jobs.SelectMany(j => j.Items)
+            .Where(i => i.Type == RepairOrderItemType.Fee)
+            .Sum(i => i.Qty * i.UnitPrice * (1 - (i.Discount ?? 0)));
+    }
+
+    private decimal GetAggregateDiscounts()
+    {
+        if (repairOrder == null) return 0;
+        var subtotal = GetAggregateSubtotal();
+        var discountedTotal = jobs.SelectMany(j => j.Items)
+            .Sum(i => i.Qty * i.UnitPrice * (1 - (i.Discount ?? 0)));
+        return subtotal - discountedTotal;
+    }
+
+    private decimal GetAggregateSubtotal()
+    {
+        if (repairOrder == null) return 0;
+        return jobs.SelectMany(j => j.Items)
+            .Sum(i => i.Qty * i.UnitPrice);
+    }
+
+    private decimal GetAggregateTaxes()
+    {
+        if (repairOrder == null) return 0;
+        var partsTaxRate = 0.08625m;
+        var laborTaxRate = 0m;
+        
+        var laborSubtotal = GetAggregateLabor();
+        var partsSubtotal = GetAggregateParts();
+        
+        var laborTax = laborSubtotal * laborTaxRate;
+        var partsTax = partsSubtotal * partsTaxRate;
+        
+        return laborTax + partsTax;
+    }
+
+    private decimal GetAggregateTotal()
+    {
+        return GetAggregateSubtotal() - GetAggregateDiscounts() + GetAggregateTaxes();
+    }
+
+    private decimal GetAggregateGpPercent()
+    {
+        var subtotal = GetAggregateSubtotal() - GetAggregateDiscounts();
+        if (subtotal <= 0) return 0;
+        
+        var partsCost = jobs.SelectMany(j => j.Items)
+            .Where(i => i.Type == RepairOrderItemType.Part)
+            .Sum(i => i.Qty * (i.Cost ?? 0));
+        var laborCost = GetAggregateLabor() * 0.3m;
+        var totalCost = partsCost + laborCost;
+        var gpDollars = subtotal - totalCost;
+        
+        return (gpDollars / subtotal) * 100;
+    }
+
+    private string GetAggregateGpPerHour()
+    {
+        var totalHours = jobs.SelectMany(j => j.Items)
+            .Where(i => i.Type == RepairOrderItemType.Labor)
+            .Sum(i => i.Qty);
+        
+        if (totalHours <= 0) return "N/A";
+        
+        var subtotal = GetAggregateSubtotal() - GetAggregateDiscounts();
+        var partsCost = jobs.SelectMany(j => j.Items)
+            .Where(i => i.Type == RepairOrderItemType.Part)
+            .Sum(i => i.Qty * (i.Cost ?? 0));
+        var laborCost = GetAggregateLabor() * 0.3m;
+        var totalCost = partsCost + laborCost;
+        var gpDollars = subtotal - totalCost;
+        var gpPerHour = gpDollars / totalHours;
+        
+        return $"${gpPerHour:F2}";
+    }
+
+    private string GetPartGpPercent(RepairOrderItem part)
+    {
+        if (part.UnitPrice <= 0 || !part.Cost.HasValue || part.Cost.Value <= 0)
+        {
+            return "N/A";
+        }
+        
+        var retailPrice = part.UnitPrice * (1 - (part.Discount ?? 0));
+        if (retailPrice <= 0)
+        {
+            return "N/A";
+        }
+        
+        var gpDollars = retailPrice - part.Cost.Value;
+        var gpPercent = (gpDollars / retailPrice) * 100;
+        
+        return $"{gpPercent:F2}%";
+    }
+
+    private void ToggleAuthorizeMenu()
+    {
+        showAuthorizeMenu = !showAuthorizeMenu;
+        StateHasChanged();
+    }
+
+    private async Task ApproveAll()
+    {
+        if (repairOrder == null) return;
+        
+        if (await JSRuntime.InvokeAsync<bool>("confirm", "Are you sure you want to approve all jobs in this repair order?"))
+        {
+            repairOrder.Status = RepairOrderStatus.Approved;
+            await RepairOrderService.UpdateAsync(repairOrder);
+            showAuthorizeMenu = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task DeclineAll()
+    {
+        if (repairOrder == null) return;
+        
+        if (await JSRuntime.InvokeAsync<bool>("confirm", "Are you sure you want to decline all jobs in this repair order?"))
+        {
+            repairOrder.Status = RepairOrderStatus.Estimates;
+            await RepairOrderService.UpdateAsync(repairOrder);
+            showAuthorizeMenu = false;
+            StateHasChanged();
+        }
+    }
+}
+
+<style>
+    .ro-detail-page {
+        background: #F4F5F9;
+        min-height: calc(100vh - 56px);
+        padding: 24px;
+        padding-bottom: 100px;
+    }
+
+    .ro-header-section {
+        margin-bottom: 24px;
+    }
+
+    .ro-header-top {
+        margin-bottom: 16px;
+    }
+
+    .return-link {
+        color: #111926;
+        text-decoration: none;
+        font-size: 14px;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        opacity: 0.8;
+        transition: opacity 0.2s;
+    }
+
+    .return-link:hover {
+        opacity: 1;
+    }
+
+    .return-icon {
+        font-size: 18px;
+    }
+
+    .ro-header-main {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+    }
+
+    .ro-header-top-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+    }
+
+    .ro-title {
+        font-family: 'Inter', sans-serif;
+        font-size: 28px;
+        font-weight: 600;
+        margin: 0;
+        color: #111926;
+        white-space: nowrap;
+    }
+
+    .customer-name-link {
+        color: #111926;
+        cursor: pointer;
+        font-weight: 600;
+        transition: opacity 0.2s;
+        margin-left: 8px;
+    }
+
+    .customer-name-link:hover {
+        opacity: 0.7;
+    }
+
+    .vehicle-info {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 14px;
+        flex: 1;
+        justify-content: center;
+        cursor: pointer;
+        padding: 4px 8px;
+        border-radius: 4px;
+        transition: background 0.2s;
+    }
+
+    .vehicle-info:hover {
+        background: #f1f5f9;
+    }
+
+    .vehicle-icon {
+        width: 18px;
+        height: 18px;
+        object-fit: contain;
+    }
+
+    .vehicle-text {
+        color: #111926;
+    }
+
+    .mileage-info {
+        color: #111926;
+        opacity: 0.8;
+        margin-left: 12px;
+        font-size: 14px;
+    }
+
+    .ro-header-bottom-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+    }
+
+    .odometer-info {
+        font-size: 13px;
+        color: #111926;
+        opacity: 0.8;
+    }
+
+    .ro-header-right {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+    }
+
+    .promised-date {
+        font-size: 13px;
+        color: #111926;
+        opacity: 0.8;
+    }
+
+    .priority-controls {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        white-space: nowrap;
+    }
+
+    .priority-select {
+        background: white;
+        border: 1px solid #e5e7eb;
+        border-radius: 4px;
+        padding: 4px 8px;
+        color: #111926;
+        font-size: 13px;
+        cursor: pointer;
+    }
+
+    .urgent-tag {
+        background: #111926;
+        color: white;
+        padding: 4px 8px;
+        border-radius: 4px;
+        font-size: 12px;
+        font-weight: 600;
+    }
+
+    .more-options-btn {
+        background: transparent;
+        border: none;
+        color: #111926;
+        font-size: 20px;
+        cursor: pointer;
+        padding: 4px;
+        line-height: 1;
+    }
+
+    .concerns-container-card {
+        background: white;
+        border-radius: 8px;
+        border: 1px solid #e5e7eb;
+        padding: 20px;
+        margin-bottom: 24px;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+    }
+
+    .concerns-section {
+        margin-bottom: 0;
+    }
+
+    .concerns-section .section-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 12px;
+    }
+
+    .btn-add-concern {
+        background: #2970FE;
+        color: white;
+        border: none;
+        padding: 8.5px 17px;
+        border-radius: 4px;
+        font-size: 11.9px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 0.2s;
+        font-family: 'Inter', sans-serif;
+    }
+
+    .btn-add-concern:hover {
+        background: #1450DC;
+    }
+
+    .concerns-list {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+    }
+
+    .concern-card {
+        background: #F9F9F9;
+        border-radius: 8px;
+        border: 1px solid #e5e7eb;
+        overflow: visible;
+        transition: all 0.2s;
+    }
+
+    .concern-card:hover {
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+    }
+
+    .concern-card-expanded {
+        border: 2px solid #22c55e;
+        box-shadow: 0 4px 12px rgba(34, 197, 94, 0.15);
+    }
+
+    .concern-card-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 16px;
+        cursor: pointer;
+        gap: 16px;
+    }
+
+    .concern-card-title-section {
+        flex: 1;
+        min-width: 0;
+    }
+
+    .concern-title {
+        font-family: 'Inter', sans-serif;
+        font-size: 15px;
+        font-weight: 600;
+        color: #0f172a;
+    }
+
+    .concern-card-status-section {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+
+    .concern-status-badge {
+        font-family: 'Inter', sans-serif;
+        font-size: 11px;
+        font-weight: 600;
+        padding: 4px 8px;
+        border-radius: 4px;
+        white-space: nowrap;
+    }
+
+    .concern-status-complete {
+        background: #dcfce7;
+        color: #166534;
+    }
+
+    .concern-status-partial {
+        background: #fef3c7;
+        color: #92400e;
+    }
+
+    .concern-card-actions-section {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+
+    .concern-card-expand-btn {
+        background: transparent;
+        border: none;
+        font-size: 14px;
+        color: #64748b;
+        cursor: pointer;
+        padding: 4px 8px;
+        line-height: 1;
+        transition: color 0.2s;
+    }
+
+    .concern-card-expand-btn:hover {
+        color: #0f172a;
+    }
+
+    .concern-card-menu-container {
+        position: relative;
+    }
+
+    .concern-card-menu-btn {
+        background: transparent;
+        border: none;
+        font-size: 20px;
+        color: #64748b;
+        cursor: pointer;
+        padding: 4px 8px;
+        line-height: 1;
+        transition: color 0.2s;
+        display: inline-block;
+        writing-mode: vertical-rl;
+        text-orientation: mixed;
+    }
+
+    .concern-card-menu-btn:hover {
+        color: #0f172a;
+    }
+
+    .concern-card-menu-dropdown {
+        position: fixed;
+        background: white;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+        z-index: 10000;
+        min-width: 120px;
+    }
+
+    .concern-card-menu-item {
+        display: block;
+        width: 100%;
+        padding: 10px 16px;
+        text-align: left;
+        background: transparent;
+        border: none;
+        color: #dc2626;
+        cursor: pointer;
+        font-size: 14px;
+        font-family: 'Inter', sans-serif;
+        font-weight: 600;
+    }
+
+    .concern-card-menu-item:hover {
+        background: #fee2e2;
+    }
+
+    .concern-card-content {
+        padding: 16px;
+        border-top: 1px solid #e5e7eb;
+        background: #f0fdf4;
+    }
+
+    .concern-fields {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+    }
+
+    .concern-field-group {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+    }
+
+    .concern-field-label {
+        font-family: 'Inter', sans-serif;
+        font-size: 12px;
+        font-weight: 600;
+        color: #64748b;
+    }
+
+    .concern-textarea {
+        width: 100%;
+        padding: 10px 12px;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        font-size: 14px;
+        font-family: 'Inter', sans-serif;
+        resize: vertical;
+        min-height: 60px;
+        background: white;
+    }
+
+    .concern-textarea:focus {
+        outline: none;
+        border-color: #2970FE;
+        box-shadow: 0 0 0 3px rgba(41, 112, 254, 0.1);
+    }
+
+    .notes-container-card {
+        background: white;
+        border-radius: 8px;
+        border: 1px solid #e5e7eb;
+        padding: 20px;
+        margin-bottom: 24px;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+    }
+
+    .notes-section {
+        display: grid;
+        grid-template-columns: 1fr;
+        gap: 16px;
+        margin-bottom: 0;
+    }
+
+    .notes-card {
+        background: white;
+        border-radius: 8px;
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+    }
+
+    .notes-group {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
+
+    .notes-label {
+        font-size: 14px;
+        font-weight: 600;
+        color: #0f172a;
+    }
+
+    .notes-textarea {
+        width: 100%;
+        min-height: 100px;
+        padding: 12px;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        font-size: 14px;
+        font-family: inherit;
+        resize: vertical;
+        background: white;
+    }
+
+    .notes-textarea:focus {
+        outline: none;
+        border-color: #2970FE;
+    }
+
+    .notes-textarea-focused {
+        border-color: #2970FE;
+        box-shadow: 0 0 0 3px rgba(41, 112, 254, 0.1);
+    }
+
+    .segmented-control {
+        display: flex;
+        gap: 0;
+        background: white;
+        border: 1px solid #e5e7eb;
+        border-radius: 8px;
+        padding: 4px;
+        margin-bottom: 20px;
+        overflow-x: auto;
+        align-items: flex-start;
+    }
+
+    .segment-btn {
+        padding: 10px 16px;
+        border: none;
+        background: transparent;
+        border-radius: 0;
+        font-size: 14px;
+        font-weight: 500;
+        color: #64748b;
+        cursor: pointer;
+        transition: all 0.2s;
+        white-space: nowrap;
+        display: flex;
+        align-items: center;
+        justify-content: flex-start;
+        gap: 6px;
+        position: relative;
+        border-bottom: 3px solid transparent;
+        margin-right: 32px;
+    }
+
+    .segment-btn:hover {
+        color: #0f172a;
+    }
+
+    .segment-btn.active {
+        color: #0f172a;
+        border-bottom: 3px solid #2970FE;
+        font-weight: 600;
+    }
+
+    .segment-count {
+        font-weight: 600;
+        opacity: 0.8;
+    }
+
+    .total-hours {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 20px;
+        font-size: 14px;
+    }
+
+    .hours-label {
+        font-weight: 600;
+        color: #0f172a;
+    }
+
+    .hours-value {
+        color: #64748b;
+    }
+
+    .hours-progress {
+        flex: 1;
+        height: 8px;
+        background: #e5e7eb;
+        border-radius: 4px;
+        overflow: hidden;
+        max-width: 300px;
+    }
+
+    .hours-progress-bar {
+        height: 100%;
+        background: #2970FE;
+        border-radius: 4px;
+        transition: width 0.3s;
+    }
+
+    .jobs-container-card {
+        background: white;
+        border-radius: 8px;
+        border: 1px solid #e5e7eb;
+        padding: 0;
+        margin-bottom: 24px;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+        overflow: hidden;
+    }
+
+    .jobs-container-card .segmented-control {
+        padding: 0 20px;
+        margin-top: 20px;
+        margin-bottom: 20px;
+        border: none;
+        background: transparent;
+        border-radius: 0;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+    }
+
+    .segment-buttons {
+        display: flex;
+        align-items: center;
+        gap: 0;
+    }
+
+    .service-items-list {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        padding: 0 20px 20px 20px;
+    }
+
+    .job-card {
+        background: #F9F9F9;
+        border-radius: 8px;
+        border: 1px solid #e5e7eb;
+        overflow: visible;
+        transition: all 0.2s;
+    }
+
+    .job-card:hover {
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+    }
+
+    .job-card-expanded {
+        border: 2px solid #22c55e;
+        box-shadow: 0 4px 12px rgba(34, 197, 94, 0.15);
+    }
+
+    .job-card-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 16px;
+        cursor: pointer;
+        gap: 16px;
+    }
+
+    .job-card-header .service-summaries {
+        flex: 1;
+        display: flex;
+        justify-content: center;
+        gap: 16px;
+        align-items: center;
+    }
+
+    .job-card-title-section {
+        flex: 1;
+        min-width: 0;
+    }
+
+    .job-card-actions-section {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+    }
+
+    .job-card-price {
+        font-family: 'Inter', sans-serif;
+        font-size: 15px;
+        font-weight: 600;
+        color: #0f172a;
+    }
+
+    .job-card-menu-container {
+        position: relative;
+    }
+
+    .job-card-menu-btn {
+        background: transparent;
+        border: none;
+        font-size: 20px;
+        color: #64748b;
+        cursor: pointer;
+        padding: 4px 8px;
+        line-height: 1;
+        transition: color 0.2s;
+        display: inline-block;
+        writing-mode: vertical-rl;
+        text-orientation: mixed;
+    }
+
+    .job-card-menu-btn:hover {
+        color: #0f172a;
+    }
+
+    .job-card-menu-dropdown {
+        position: fixed;
+        background: white;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+        z-index: 10000;
+        min-width: 120px;
+    }
+
+    .job-card-menu-item {
+        display: block;
+        width: 100%;
+        padding: 10px 16px;
+        text-align: left;
+        background: transparent;
+        border: none;
+        color: #dc2626;
+        cursor: pointer;
+        font-size: 14px;
+        font-family: 'Inter', sans-serif;
+        transition: background 0.2s;
+    }
+
+    .job-card-menu-item:hover {
+        background: #fee2e2;
+    }
+
+    .job-card-expand-btn {
+        background: transparent;
+        border: none;
+        font-size: 14px;
+        color: #64748b;
+        cursor: pointer;
+        padding: 4px 8px;
+        line-height: 1;
+        transition: color 0.2s;
+    }
+
+    .job-card-expand-btn:hover {
+        color: #0f172a;
+    }
+
+    .job-card-content {
+        padding: 16px;
+        border-top: 1px solid #e5e7eb;
+        background: #f0fdf4;
+    }
+
+    .service-status-icon {
+        width: 24px;
+        height: 24px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 16px;
+        flex-shrink: 0;
+    }
+
+    .status-orange {
+        color: #f59e0b;
+    }
+
+    .status-red {
+        color: #ef4444;
+    }
+
+    .status-red-crossed {
+        color: #dc2626;
+    }
+
+    .service-content {
+        flex: 1;
+        min-width: 0;
+    }
+
+    .service-title {
+        font-family: 'Inter', sans-serif;
+        font-size: 15px;
+        font-weight: 600;
+        color: #0f172a;
+        flex: 1;
+        min-width: 200px;
+    }
+
+    .service-summaries {
+        display: flex;
+        gap: 16px;
+        align-items: center;
+        flex-wrap: wrap;
+    }
+
+    .service-summary-item {
+        font-family: 'Inter', sans-serif;
+        font-size: 12px;
+        font-weight: 600;
+        color: #64748b;
+        white-space: nowrap;
+    }
+
+    .service-coupon {
+        font-size: 13px;
+        color: #2970FE;
+        margin-bottom: 4px;
+    }
+
+    .service-price {
+        font-size: 15px;
+        font-weight: 600;
+        color: #0f172a;
+    }
+
+    .convert-link {
+        font-size: 13px;
+        color: #2970FE;
+        text-decoration: none;
+        display: inline-block;
+        margin-bottom: 4px;
+    }
+
+    .convert-link:hover {
+        text-decoration: underline;
+    }
+
+    .service-actions {
+        display: flex;
+        gap: 4px;
+        flex-shrink: 0;
+    }
+
+    .action-btn {
+        background: transparent;
+        border: none;
+        color: #64748b;
+        font-size: 18px;
+        cursor: pointer;
+        padding: 4px;
+        line-height: 1;
+        transition: color 0.2s;
+    }
+
+    .action-btn:hover {
+        color: #0f172a;
+    }
+
+    .add-estimate-section {
+        margin-bottom: 20px;
+    }
+
+    .btn-add-estimate {
+        background: #2970FE;
+        color: white;
+        border: none;
+        padding: 10.2px 20.4px;
+        border-radius: 6px;
+        font-size: 11.9px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 0.2s;
+    }
+
+    .btn-add-estimate:hover {
+        background: #1450DC;
+    }
+
+    .fab-chat {
+        position: fixed;
+        bottom: 24px;
+        right: 24px;
+        width: 47.6px;
+        height: 47.6px;
+        border-radius: 50%;
+        background: #2970FE;
+        color: white;
+        border: none;
+        font-size: 20.4px;
+        cursor: pointer;
+        box-shadow: 0 4px 12px rgba(41, 112, 254, 0.4);
+        transition: all 0.2s;
+        z-index: 1000;
+    }
+
+    .fab-chat:hover {
+        background: #1450DC;
+        box-shadow: 0 6px 16px rgba(41, 112, 254, 0.5);
+        transform: translateY(-2px);
+    }
+
+    .empty-state {
+        padding: 40px 20px;
+        text-align: center;
+        color: #64748b;
+        font-size: 14px;
+    }
+
+    .service-details {
+        font-family: 'Inter', sans-serif;
+        font-size: 12px;
+        font-weight: 600;
+        color: #64748b;
+        margin-top: 4px;
+    }
+
+    .job-metrics {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 16px;
+        margin-top: 16px;
+        padding-top: 16px;
+        border-top: 1px solid #e5e7eb;
+        font-family: 'Inter', sans-serif;
+        font-size: 14px;
+        font-weight: 600;
+        color: #0f172a;
+    }
+
+    .metric-gp-line {
+        font-family: 'Inter', sans-serif;
+        font-weight: 600;
+        text-align: left;
+        white-space: nowrap;
+    }
+
+    .metric-breakdown {
+        font-family: 'Inter', sans-serif;
+        font-weight: 600;
+        text-align: right;
+        white-space: nowrap;
+        margin-left: auto;
+    }
+
+    .job-total-text {
+        font-size: 16px;
+        font-weight: 600;
+    }
+
+    .metric-item {
+        display: flex;
+        flex-direction: column;
+        min-width: 80px;
+    }
+
+    .metric-item.metric-total {
+        margin-left: auto;
+        min-width: 100px;
+    }
+
+    .metric-label {
+        font-size: 11px;
+        color: #64748b;
+        margin-bottom: 4px;
+        display: flex;
+        align-items: center;
+        gap: 4px;
+    }
+
+    .metric-value {
+        font-size: 14px;
+        font-weight: 600;
+        color: #0f172a;
+    }
+
+    .metric-value-bold {
+        font-weight: 700;
+    }
+
+    .lock-icon {
+        font-size: 12px;
+        color: #2970FE;
+    }
+
+    .tax-checkbox {
+        width: 16px;
+        height: 16px;
+        margin-right: 4px;
+        cursor: pointer;
+        accent-color: #2970FE;
+    }
+
+    .metric-item.metric-total .metric-label {
+        font-size: 12px;
+        font-weight: 600;
+        color: #0f172a;
+    }
+
+    .metric-item.metric-total .metric-value {
+        font-size: 16px;
+        font-weight: 700;
+    }
+
+    .service-item {
+        cursor: pointer;
+        transition: all 0.2s;
+    }
+
+    .service-item-expanded {
+        background: #f0fdf4;
+        border: 2px solid #22c55e;
+        border-radius: 8px;
+        padding: 16px;
+        margin-bottom: 12px;
+    }
+
+    .service-item .service-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 16px;
+        margin-bottom: 8px;
+        flex-wrap: wrap;
+    }
+
+    .job-expanded-details {
+        margin-top: 16px;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+    }
+
+    .job-expanded-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 12px;
+    }
+
+    .estimate-info {
+        font-size: 12px;
+        color: #64748b;
+    }
+
+    .btn-edit-top {
+        background: #2970FE;
+        color: white;
+        border: none;
+        padding: 6px 12px;
+        border-radius: 4px;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background 0.2s;
+    }
+
+    .btn-edit-top:hover {
+        background: #1450DC;
+    }
+
+    .job-description-section {
+        margin-bottom: 16px;
+    }
+
+    .description-label {
+        display: block;
+        font-size: 12px;
+        font-weight: 500;
+        color: #64748b;
+        margin-bottom: 8px;
+    }
+
+    .job-description {
+        width: 100%;
+        min-height: 100px;
+        padding: 12px;
+        border: 2px dashed #2970FE;
+        border-radius: 6px;
+        font-size: 14px;
+        font-family: inherit;
+        resize: vertical;
+        background: white;
+    }
+
+    .job-description:focus {
+        outline: none;
+        border-color: #2970FE;
+        border-style: solid;
+    }
+
+    .job-items-section {
+        margin-bottom: 16px;
+    }
+
+    .section-header {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 12px;
+    }
+
+    .section-dot {
+        font-size: 12px;
+    }
+
+    .parts-dot {
+        color: #2970FE;
+    }
+
+    .labor-dot {
+        color: #f59e0b;
+    }
+
+    .section-title {
+        font-size: 14px;
+        font-weight: 600;
+        color: #0f172a;
+    }
+
+    .items-table {
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        overflow: hidden;
+    }
+
+    .items-table-header {
+        display: grid;
+        grid-template-columns: 100px 120px 120px 1fr 80px 100px 100px 80px 100px 40px;
+        gap: 12px;
+        padding: 12px;
+        background: #f9fafb;
+        font-size: 12px;
+        font-weight: 600;
+        color: #64748b;
+        border-bottom: 1px solid #e5e7eb;
+    }
+
+    .labor-table-header {
+        grid-template-columns: 100px 1fr 200px 100px 40px;
+    }
+
+    .items-table-row {
+        display: grid;
+        grid-template-columns: 100px 120px 120px 1fr 80px 100px 100px 80px 100px 40px;
+        gap: 12px;
+        padding: 12px;
+        border-bottom: 1px solid #e5e7eb;
+        font-size: 14px;
+        align-items: center;
+    }
+
+    .labor-table-row {
+        grid-template-columns: 100px 1fr 200px 100px 40px;
+    }
+
+    .item-col-part-number,
+    .item-col-brand,
+    .item-col-cost,
+    .item-col-retail,
+    .item-col-gp,
+    .item-col-total {
+        display: flex;
+        align-items: center;
+    }
+
+    .item-col-gp {
+        text-align: right;
+        color: #64748b;
+        font-size: 13px;
+        font-weight: 500;
+    }
+
+    .item-col-total {
+        font-weight: 600;
+        color: #0f172a;
+    }
+
+    .items-table-row:last-child {
+        border-bottom: none;
+    }
+
+    .item-col-status {
+        display: flex;
+        align-items: center;
+    }
+
+    .status-available {
+        color: #22c55e;
+        font-size: 12px;
+        font-weight: 500;
+    }
+
+    .item-col-description {
+        color: #0f172a;
+    }
+
+    .item-col-qty,
+    .item-col-cost,
+    .item-col-retail,
+    .item-col-total {
+        text-align: right;
+        color: #0f172a;
+    }
+
+    .item-col-time {
+        color: #0f172a;
+    }
+
+    .item-col-rate {
+        color: #64748b;
+        font-size: 13px;
+    }
+
+    .job-expanded-details .job-metrics {
+        margin-top: auto;
+        margin-bottom: 0;
+        padding-top: 16px;
+    }
+
+    .section-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 12px;
+    }
+
+    .btn-add-item {
+        background: #2970FE;
+        color: white;
+        border: none;
+        padding: 6px 12px;
+        border-radius: 4px;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background 0.2s;
+    }
+
+    .btn-add-item:hover {
+        background: #1450DC;
+    }
+
+    .item-input {
+        width: 100%;
+        padding: 4px 8px;
+        border: 1px solid #e5e7eb;
+        border-radius: 4px;
+        font-size: 14px;
+        font-family: inherit;
+    }
+
+    .item-input:focus {
+        outline: none;
+        border-color: #2970FE;
+        box-shadow: 0 0 0 2px rgba(41, 112, 254, 0.1);
+    }
+
+    .item-input-inline {
+        width: 80px;
+        padding: 4px 8px;
+        border: 1px solid #e5e7eb;
+        border-radius: 4px;
+        font-size: 14px;
+        font-family: inherit;
+        display: inline-block;
+    }
+
+    .item-input-inline:focus {
+        outline: none;
+        border-color: #2970FE;
+        box-shadow: 0 0 0 2px rgba(41, 112, 254, 0.1);
+    }
+
+    .item-col-actions {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+    }
+
+    .btn-item-delete {
+        background: transparent;
+        border: none;
+        color: #ef4444;
+        font-size: 20px;
+        cursor: pointer;
+        padding: 4px;
+        line-height: 1;
+        width: 24px;
+        height: 24px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 4px;
+        transition: background 0.2s;
+    }
+
+    .btn-item-delete:hover {
+        background: #fee2e2;
+    }
+
+    .item-col-rate {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+    }
+
+    .item-col-time {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+    }
+
+    .ro-aggregate-metrics {
+        position: fixed;
+        bottom: 0;
+        left: 260px;
+        right: 0;
+        background: #1f2937;
+        border-top: 1px solid #374151;
+        padding: 12px 24px;
+        z-index: 1000;
+        box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.15);
+    }
+
+    .metrics-bar {
+        display: flex;
+        align-items: center;
+        gap: 32px;
+        max-width: 100%;
+        overflow-x: auto;
+    }
+
+    .metric-item {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        white-space: nowrap;
+        font-family: 'Inter', sans-serif;
+    }
+
+    .metric-item.metric-total {
+        margin-left: auto;
+    }
+
+    .metric-label {
+        font-family: 'Inter', sans-serif;
+        font-size: 11px;
+        font-weight: 500;
+        color: #9ca3af;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+    }
+
+    .metric-value {
+        font-family: 'Inter', sans-serif;
+        font-size: 15px;
+        font-weight: 600;
+        color: #ffffff;
+    }
+
+    .metric-item.metric-total .metric-label {
+        font-weight: 600;
+        color: #d1d5db;
+    }
+
+    .metric-item.metric-total .metric-value {
+        font-size: 16px;
+        font-weight: 700;
+        color: #ffffff;
+    }
+
+    .metric-badge {
+        display: inline-block;
+        background: #374151;
+        color: #ffffff;
+        font-size: 10px;
+        font-weight: 600;
+        padding: 2px 6px;
+        border-radius: 10px;
+        margin-left: 6px;
+        font-family: 'Inter', sans-serif;
+    }
+
+    .order-parts-section {
+        margin-right: 12px;
+        display: flex;
+        align-items: center;
+    }
+
+    .btn-order-parts {
+        background: #2970FE;
+        color: white;
+        border: none;
+        padding: 10px 20px;
+        border-radius: 6px;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-family: 'Inter', sans-serif;
+        transition: background 0.2s;
+    }
+
+    .btn-order-parts:hover {
+        background: #1450DC;
+    }
+
+    .order-parts-icon {
+        font-size: 18px;
+    }
+
+    .authorize-section {
+        margin-left: auto;
+        display: flex;
+        align-items: center;
+    }
+
+    .authorize-dropdown-container {
+        position: relative;
+    }
+
+    .btn-authorize {
+        background: #22c55e;
+        color: white;
+        border: none;
+        padding: 10px 20px;
+        border-radius: 6px;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-family: 'Inter', sans-serif;
+        transition: background 0.2s;
+    }
+
+    .btn-authorize:hover {
+        background: #16a34a;
+    }
+
+    .authorize-icon {
+        font-size: 18px;
+    }
+
+    .authorize-chevron {
+        font-size: 12px;
+        margin-left: 4px;
+    }
+
+    .authorize-dropdown {
+        position: absolute;
+        bottom: 100%;
+        right: 0;
+        margin-bottom: 8px;
+        background: white;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+        min-width: 160px;
+        z-index: 10001;
+    }
+
+    .authorize-menu-item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        padding: 12px 16px;
+        text-align: left;
+        background: transparent;
+        border: none;
+        color: #0f172a;
+        cursor: pointer;
+        font-size: 14px;
+        font-family: 'Inter', sans-serif;
+        font-weight: 500;
+        transition: background 0.2s;
+    }
+
+    .authorize-menu-item:first-child {
+        border-top-left-radius: 6px;
+        border-top-right-radius: 6px;
+    }
+
+    .authorize-menu-item:last-child {
+        border-bottom-left-radius: 6px;
+        border-bottom-right-radius: 6px;
+    }
+
+    .authorize-menu-item:hover {
+        background: #f3f4f6;
+    }
+
+    .authorize-icon-small {
+        font-size: 16px;
+        font-weight: 600;
+    }
+
+    .authorize-menu-item:first-child .authorize-icon-small {
+        color: #22c55e;
+    }
+
+    .authorize-menu-item:last-child .authorize-icon-small {
+        color: #ef4444;
+    }
+
+    .modal-overlay {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        background: rgba(0, 0, 0, 0.5);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        z-index: 10000;
+    }
+
+    .modal-content {
+        background: white;
+        border-radius: 8px;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+        max-width: 600px;
+        width: 90%;
+        max-height: 80vh;
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+    }
+
+    .modal-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 20px;
+        border-bottom: 1px solid #e5e7eb;
+    }
+
+    .modal-header h3 {
+        margin: 0;
+        font-family: 'Inter', sans-serif;
+        font-size: 18px;
+        font-weight: 600;
+        color: #0f172a;
+    }
+
+    .modal-close {
+        background: transparent;
+        border: none;
+        font-size: 24px;
+        color: #64748b;
+        cursor: pointer;
+        padding: 0;
+        width: 32px;
+        height: 32px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 4px;
+        transition: all 0.2s;
+    }
+
+    .modal-close:hover {
+        background: #f3f4f6;
+        color: #0f172a;
+    }
+
+    .modal-body {
+        padding: 20px;
+        overflow-y: auto;
+    }
+
+    .template-selection-list {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+    }
+
+    .template-selection-item {
+        background: #F9F9F9;
+        border: 1px solid #e5e7eb;
+        border-radius: 8px;
+        padding: 16px;
+        text-align: left;
+        cursor: pointer;
+        transition: all 0.2s;
+        width: 100%;
+    }
+
+    .template-selection-item:hover {
+        background: #f0fdf4;
+        border-color: #22c55e;
+        box-shadow: 0 2px 8px rgba(34, 197, 94, 0.15);
+    }
+
+    .template-selection-name {
+        font-family: 'Inter', sans-serif;
+        font-size: 15px;
+        font-weight: 600;
+        color: #0f172a;
+        margin-bottom: 4px;
+    }
+
+    .template-selection-description {
+        font-family: 'Inter', sans-serif;
+        font-size: 12px;
+        font-weight: 600;
+        color: #64748b;
+    }
+
+    /* Inspection UI Styles */
+    .inspection-header-info {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        margin-top: 12px;
+        padding-top: 12px;
+        border-top: 1px solid #e5e7eb;
+    }
+
+    .inspection-technician {
+        font-size: 14px;
+        color: #0f172a;
+        font-weight: 500;
+    }
+
+    .inspection-progress {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+    }
+
+    .progress-bar-container {
+        flex: 1;
+        height: 8px;
+        background: #e5e7eb;
+        border-radius: 4px;
+        overflow: hidden;
+        max-width: 200px;
+    }
+
+    .progress-bar {
+        height: 100%;
+        background: #2970FE;
+        border-radius: 4px;
+        transition: width 0.3s;
+    }
+
+    .progress-text {
+        font-size: 12px;
+        color: #64748b;
+        font-weight: 500;
+        white-space: nowrap;
+    }
+
+    .inspection-dates {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        font-size: 12px;
+        color: #64748b;
+    }
+
+    .inspection-summary {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+    }
+
+    .summary-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 4px 8px;
+        border-radius: 4px;
+        font-size: 12px;
+        font-weight: 500;
+    }
+
+    .summary-ok {
+        background: #dcfce7;
+        color: #16a34a;
+    }
+
+    .summary-critical {
+        background: #fee2e2;
+        color: #dc2626;
+    }
+
+    .summary-needs-attention {
+        background: #fef3c7;
+        color: #d97706;
+    }
+
+    .inspection-items-table-container {
+        overflow-x: auto;
+        margin-bottom: 16px;
+    }
+
+    .inspection-items-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 14px;
+    }
+
+    .inspection-items-table thead {
+        background: #f9fafb;
+        border-bottom: 2px solid #e5e7eb;
+    }
+
+    .inspection-items-table th {
+        padding: 12px;
+        text-align: left;
+        font-weight: 600;
+        color: #0f172a;
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+    }
+
+    .inspection-items-table td {
+        padding: 12px;
+        border-bottom: 1px solid #e5e7eb;
+        vertical-align: top;
+    }
+
+    .inspection-item-row:hover {
+        background: #f9fafb;
+    }
+
+    .col-checkbox {
+        width: 40px;
+    }
+
+    .col-item {
+        width: 200px;
+        font-weight: 500;
+        color: #0f172a;
+    }
+
+    .col-status {
+        width: 180px;
+    }
+
+    .col-images {
+        width: 150px;
+    }
+
+    .col-note {
+        width: 250px;
+    }
+
+    .col-recommendation {
+        width: 300px;
+    }
+
+    .status-select {
+        width: 100%;
+        padding: 6px 8px;
+        border: 1px solid #e5e7eb;
+        border-radius: 4px;
+        font-size: 13px;
+        font-family: 'Inter', sans-serif;
+        background: white;
+        cursor: pointer;
+    }
+
+    .status-select:focus {
+        outline: none;
+        border-color: #2970FE;
+    }
+
+    .inspection-images {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        flex-wrap: wrap;
+    }
+
+    .inspection-image-thumb {
+        width: 40px;
+        height: 40px;
+        object-fit: cover;
+        border-radius: 4px;
+        border: 1px solid #e5e7eb;
+        cursor: pointer;
+    }
+
+    .btn-add-image {
+        width: 40px;
+        height: 40px;
+        border: 1px dashed #d1d5db;
+        border-radius: 4px;
+        background: white;
+        color: #64748b;
+        font-size: 18px;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        transition: all 0.2s;
+    }
+
+    .btn-add-image:hover {
+        border-color: #2970FE;
+        color: #2970FE;
+        background: #f0f7ff;
+    }
+
+    .inspection-note-input,
+    .inspection-recommendation-input {
+        width: 100%;
+        min-height: 60px;
+        padding: 8px;
+        border: 1px solid #e5e7eb;
+        border-radius: 4px;
+        font-size: 13px;
+        font-family: 'Inter', sans-serif;
+        resize: vertical;
+        background: white;
+    }
+
+    .inspection-note-input:focus,
+    .inspection-recommendation-input:focus {
+        outline: none;
+        border-color: #2970FE;
+    }
+
+    .inspection-actions {
+        padding: 16px;
+        border-top: 1px solid #e5e7eb;
+        display: flex;
+        gap: 12px;
+    }
+
+    .text-muted {
+        color: #9ca3af;
+        font-style: italic;
+    }
+</style>

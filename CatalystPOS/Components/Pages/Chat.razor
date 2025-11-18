@@ -1,0 +1,793 @@
+@page "/chat"
+@rendermode InteractiveServer
+@using CatalystPOS.Data
+@using CatalystPOS.Services
+@using CatalystPOS.Components.Shared
+@using Microsoft.JSInterop
+@using Microsoft.AspNetCore.SignalR.Client
+@implements IAsyncDisposable
+@inject ChatService ChatService
+@inject NotificationService NotificationService
+@inject EmployeeService EmployeeService
+@inject CurrentEmployeeService CurrentEmployeeService
+@inject SignalRConnectionService SignalRConnectionService
+@inject IServiceScopeFactory ServiceScopeFactory
+@inject NavigationManager Navigation
+@inject IJSRuntime JSRuntime
+
+<PageTitle>Chat - Catalyst</PageTitle>
+
+<div class="chat-page">
+    <div class="chat-container">
+        <div class="chat-sidebar">
+            <div class="chat-sidebar-header">
+                <h2>Conversations</h2>
+                <button class="btn-new-conversation" @onclick="ShowNewConversationModal">+ New</button>
+            </div>
+            <div class="conversations-list">
+                @if (conversations == null)
+                {
+                    <div class="loading">Loading conversations...</div>
+                }
+                else if (!conversations.Any())
+                {
+                    <div class="empty-state">No conversations yet. Start a new one!</div>
+                }
+                else
+                {
+                    @foreach (var conv in conversations)
+                    {
+                        var currentEmployeeId = CurrentEmployeeService.CurrentEmployeeId;
+                        var otherParticipant = currentEmployeeId.HasValue 
+                            ? conv.Participants.FirstOrDefault(p => p.EmployeeId != currentEmployeeId.Value)?.Employee
+                            : null;
+                        var displayName = conv.Type == ConversationType.Direct && otherParticipant != null
+                            ? $"{otherParticipant.FirstName} {otherParticipant.LastName}"
+                            : conv.Name ?? "Group Chat";
+                        var isActive = selectedConversationId == conv.Id;
+                        
+                        <button type="button" 
+                                class="conversation-item @(isActive ? "active" : "")" 
+                                @onclick="@(() => SelectConversation(conv.Id))">
+                            <div class="conversation-avatar">
+                                @if (conv.Type == ConversationType.Direct && otherParticipant != null)
+                                {
+                                    <span>@(otherParticipant.FirstName[0])@(otherParticipant.LastName[0])</span>
+                                }
+                                else
+                                {
+                                    <span>GC</span>
+                                }
+                                @if (conv.Type == ConversationType.Direct && otherParticipant != null)
+                                {
+                                    var isOnline = SignalRConnectionService.IsEmployeeOnline(otherParticipant.Id);
+                                    <span class="online-indicator @(isOnline ? "online" : "offline")"></span>
+                                }
+                            </div>
+                            <div class="conversation-info">
+                                <div class="conversation-name">@displayName</div>
+                                <div class="conversation-preview">@GetLastMessagePreview(conv)</div>
+                            </div>
+                            @if (HasUnreadMessages(conv))
+                            {
+                                <span class="unread-badge"></span>
+                            }
+                        </button>
+                    }
+                }
+            </div>
+        </div>
+
+        <div class="chat-main">
+            @if (selectedConversation == null)
+            {
+                <div class="chat-empty">
+                    <p>Select a conversation to start chatting</p>
+                </div>
+            }
+            else
+            {
+                <div class="chat-header">
+                    <div class="chat-header-info">
+                        @if (selectedConversation.Type == ConversationType.Direct)
+                        {
+                            var currentEmployeeId = CurrentEmployeeService.CurrentEmployeeId;
+                            var otherParticipant = currentEmployeeId.HasValue
+                                ? selectedConversation.Participants.FirstOrDefault(p => p.EmployeeId != currentEmployeeId.Value)?.Employee
+                                : null;
+                            <h3>@(otherParticipant != null ? $"{otherParticipant.FirstName} {otherParticipant.LastName}" : "Unknown")</h3>
+                        }
+                        else
+                        {
+                            <h3>@(selectedConversation.Name ?? "Group Chat")</h3>
+                            <div class="participants-count">@selectedConversation.Participants.Count participants</div>
+                        }
+                    </div>
+                </div>
+
+                <MessageList @ref="messageListRef"
+                           Conversation="@selectedConversation" 
+                           CurrentEmployeeId="@(CurrentEmployeeService.CurrentEmployeeId ?? 0)" />
+
+                <MessageInput ConversationId="@selectedConversation.Id"
+                            CurrentEmployeeId="@(CurrentEmployeeService.CurrentEmployeeId ?? 0)"
+                            HubConnection="@hubConnection"
+                            OnMessageSent="@HandleMessageSent" />
+            }
+        </div>
+    </div>
+</div>
+
+@if (showNewConversationModal)
+{
+    <NewConversationModal IsVisible="@showNewConversationModal"
+                         IsVisibleChanged="@((bool value) => showNewConversationModal = value)"
+                         CurrentEmployeeId="@(CurrentEmployeeService.CurrentEmployeeId ?? 0)"
+                         OnConversationCreated="@HandleConversationCreated" />
+}
+
+@code {
+    private List<Conversation>? conversations;
+    private Conversation? selectedConversation;
+    private long? selectedConversationId;
+    private bool showNewConversationModal = false;
+    private HubConnection? hubConnection;
+    private const string MessagesCacheKey = "chat_messages_";
+    private MessageList? messageListRef;
+    private bool isSelectingConversation = false;
+    private bool _conversationsLoaded = false;
+    private bool _isLoadingConversations = false;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Navigation.LocationChanged += OnLocationChanged;
+        
+        // Subscribe to online status changes from the shared service FIRST
+        SignalRConnectionService.UserOnline += OnUserOnline;
+        SignalRConnectionService.UserOffline += OnUserOffline;
+        SignalRConnectionService.OnlineUsersListReceived += OnOnlineUsersListReceived;
+        
+        // Ensure SignalR is initialized (should be from Dashboard, but ensure it)
+        var currentEmployeeId = CurrentEmployeeService.CurrentEmployeeId;
+        if (currentEmployeeId.HasValue)
+        {
+            var baseUrl = Navigation.BaseUri;
+            if (!SignalRConnectionService.IsConnected)
+            {
+                await SignalRConnectionService.InitializeAsync(currentEmployeeId, baseUrl);
+            }
+            else
+            {
+                // Request fresh list and wait for response
+                await SignalRConnectionService.RequestOnlineUsersAsync();
+            }
+        }
+        
+        await LoadConversationsAsync();
+        await InitializeSignalRAsync();
+        await SelectNewestConversationIfNeeded();
+        
+        // Force UI update to show current online status
+        StateHasChanged();
+    }
+    
+    private void OnUserOnline(long employeeId)
+    {
+        _ = InvokeAsync(() => 
+        {
+            StateHasChanged();
+        });
+    }
+    
+    private void OnUserOffline(long employeeId)
+    {
+        _ = InvokeAsync(() => 
+        {
+            StateHasChanged();
+        });
+    }
+    
+    private void OnOnlineUsersListReceived(List<long> onlineUserIds)
+    {
+        _ = InvokeAsync(() => 
+        {
+            StateHasChanged();
+        });
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // Only select conversation if already loaded - don't reload
+        if (_conversationsLoaded && conversations != null && conversations.Any())
+        {
+            await SelectNewestConversationIfNeeded();
+        }
+        
+        // Only request online users if not already connected (avoid redundant requests)
+        if (SignalRConnectionService.IsConnected)
+        {
+            // Skip redundant RequestOnlineUsersAsync - already done in OnInitializedAsync
+        }
+        else
+        {
+            var currentEmployeeId = CurrentEmployeeService.CurrentEmployeeId;
+            if (currentEmployeeId.HasValue)
+            {
+                var baseUrl = Navigation.BaseUri;
+                await SignalRConnectionService.InitializeAsync(currentEmployeeId, baseUrl);
+            }
+        }
+        
+        StateHasChanged();
+    }
+
+    private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e)
+    {
+        // Only select conversation if already loaded - don't reload
+        if (e.Location.Contains("/chat") && _conversationsLoaded && conversations != null && conversations.Any())
+        {
+            InvokeAsync(async () =>
+            {
+                await SelectNewestConversationIfNeeded();
+            });
+        }
+    }
+
+    private async Task SelectNewestConversationIfNeeded()
+    {
+        // Prevent concurrent selection
+        if (isSelectingConversation)
+        {
+            return;
+        }
+
+        // Always select the newest conversation when navigating to chat page
+        if (conversations != null && conversations.Any())
+        {
+            var newestConversation = conversations.FirstOrDefault();
+            if (newestConversation != null)
+            {
+                // Only select if it's different from the currently selected conversation
+                if (selectedConversationId != newestConversation.Id)
+                {
+                    isSelectingConversation = true;
+                    try
+                    {
+                        await SelectConversation(newestConversation.Id);
+                    }
+                    finally
+                    {
+                        isSelectingConversation = false;
+                    }
+                }
+            }
+        }
+    }
+
+    private async Task InitializeSignalRAsync()
+    {
+        var baseUrl = Navigation.BaseUri.TrimEnd('/');
+        hubConnection = new HubConnectionBuilder()
+            .WithUrl($"{baseUrl}/hubs/chat")
+            .WithAutomaticReconnect(new[] { TimeSpan.Zero, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30) })
+            .Build();
+
+        // Add connection state change handlers
+        hubConnection.Closed += async (error) =>
+        {
+            await InvokeAsync(() => StateHasChanged());
+        };
+
+        hubConnection.Reconnecting += async (error) =>
+        {
+            await InvokeAsync(() => StateHasChanged());
+        };
+
+        hubConnection.Reconnected += async (connectionId) =>
+        {
+            // Rejoin conversation if one was selected
+            if (selectedConversationId.HasValue && hubConnection.State == HubConnectionState.Connected)
+            {
+                await hubConnection.SendAsync("JoinConversation", selectedConversationId.Value.ToString());
+            }
+            await InvokeAsync(() => StateHasChanged());
+        };
+
+        // Handle incoming messages
+        hubConnection.On<object>("ReceiveMessage", async (messageObj) =>
+        {
+            await InvokeAsync(async () =>
+            {
+                try
+                {
+                    // Only update the affected conversation, don't reload entire list
+                    if (selectedConversationId.HasValue)
+                    {
+                        var updatedConv = await ChatService.GetConversationByIdAsync(selectedConversationId.Value);
+                        if (updatedConv != null)
+                        {
+                            selectedConversation = updatedConv;
+                            // Clear cache for this conversation to force reload
+                            await JSRuntime.InvokeVoidAsync("eval", $"localStorage.removeItem('{MessagesCacheKey}{selectedConversationId.Value}');");
+                            // Force MessageList to refresh
+                            if (messageListRef != null)
+                            {
+                                await messageListRef.RefreshMessagesAsync();
+                            }
+                        }
+                    }
+                    
+                    // Update conversation in list if it exists (for preview and sorting)
+                    if (conversations != null && messageObj != null)
+                    {
+                        try
+                        {
+                            // Use reflection to get ConversationId from the anonymous object
+                            var convIdProperty = messageObj.GetType().GetProperty("ConversationId");
+                            if (convIdProperty != null)
+                            {
+                                var convIdValue = convIdProperty.GetValue(messageObj);
+                                if (convIdValue != null && long.TryParse(convIdValue.ToString(), out var convId))
+                                {
+                                    var conv = conversations.FirstOrDefault(c => c.Id == convId);
+                                    if (conv != null)
+                                    {
+                                        // Update the conversation's UpdatedAt to move it to top
+                                        conv.UpdatedAt = DateTimeOffset.UtcNow;
+                                        // Re-sort conversations by UpdatedAt
+                                        conversations = conversations.OrderByDescending(c => c.UpdatedAt).ToList();
+                                    }
+                                }
+                            }
+                        }
+                        catch
+                        {
+                            // Silently handle reflection errors
+                        }
+                    }
+                    
+                    await InvokeAsync(StateHasChanged);
+                }
+                catch (Exception)
+                {
+                    // Silently handle errors to prevent breaking the UI
+                }
+            });
+        });
+
+        // Handle new notifications
+        hubConnection.On("NewNotification", async () =>
+        {
+            await InvokeAsync(() =>
+            {
+                StateHasChanged();
+            });
+        });
+
+        // Handle typing indicators
+        hubConnection.On<string, bool>("UserTyping", (employeeId, isTyping) =>
+        {
+            // TODO: Implement typing indicator UI
+        });
+
+        // Handle read receipts
+        hubConnection.On<string, string>("MessageReadReceipt", (messageId, employeeId) =>
+        {
+            InvokeAsync(() =>
+            {
+                StateHasChanged();
+            });
+        });
+
+        // Online status is handled by SignalRConnectionService
+
+        try
+        {
+            await hubConnection.StartAsync();
+        }
+        catch (Exception)
+        {
+            // Continue without SignalR - chat will work but won't be real-time
+            // User can still send messages via the service fallback
+        }
+    }
+
+
+    private async Task LoadConversationsAsync()
+    {
+        // Prevent redundant loads
+        if (_isLoadingConversations || _conversationsLoaded)
+        {
+            return;
+        }
+
+        _isLoadingConversations = true;
+        try
+        {
+            var employeeId = CurrentEmployeeService.CurrentEmployeeId ?? 0;
+            conversations = await ChatService.GetConversationsForEmployeeAsync(employeeId);
+            _conversationsLoaded = true;
+        }
+        catch (Exception)
+        {
+            conversations = new List<Conversation>();
+            _conversationsLoaded = true;
+        }
+        finally
+        {
+            _isLoadingConversations = false;
+        }
+    }
+
+    private async Task SelectConversation(long conversationId)
+    {
+        try
+        {
+            selectedConversationId = conversationId;
+            selectedConversation = await ChatService.GetConversationByIdAsync(conversationId);
+            
+            if (selectedConversation != null)
+            {
+                var employeeId = CurrentEmployeeService.CurrentEmployeeId ?? 0;
+                if (employeeId > 0)
+                {
+                    try
+                    {
+                        // Pass cached conversation to avoid database queries
+                        await ChatService.MarkMessagesAsReadAsync(conversationId, employeeId, selectedConversation);
+                    }
+                    catch
+                    {
+                        // Ignore errors when marking messages as read (e.g., duplicate receipts)
+                    }
+                    
+                    try
+                    {
+                        // Get cached notification count to avoid database query
+                        var chatNotificationCount = await NotificationService.GetChatNotificationCountAsync(employeeId);
+                        // Only mark as read if there are unread notifications
+                        if (chatNotificationCount > 0)
+                        {
+                            await NotificationService.MarkChatNotificationsAsReadForConversationAsync(employeeId, conversationId, chatNotificationCount);
+                        }
+                    }
+                    catch
+                    {
+                        // Ignore errors when marking notifications as read
+                    }
+                    
+                    // Notify SignalR that notifications were marked as read
+                    if (hubConnection?.State == HubConnectionState.Connected)
+                    {
+                        try
+                        {
+                            await hubConnection.SendAsync("NotifyBadgeUpdate", employeeId.ToString());
+                        }
+                        catch
+                        {
+                            // Ignore SignalR errors
+                        }
+                    }
+                }
+
+                // Join SignalR group for this conversation
+                if (hubConnection?.State == HubConnectionState.Connected)
+                {
+                    try
+                    {
+                        await hubConnection.SendAsync("JoinConversation", conversationId.ToString());
+                    }
+                    catch
+                    {
+                        // Ignore SignalR errors
+                    }
+                }
+            }
+
+            // Update unread badges locally instead of reloading entire list
+            if (conversations != null && selectedConversation != null)
+            {
+                var conv = conversations.FirstOrDefault(c => c.Id == conversationId);
+                if (conv != null)
+                {
+                    // Update LastReadAt for the current participant
+                    var employeeId = CurrentEmployeeService.CurrentEmployeeId;
+                    var participant = conv.Participants.FirstOrDefault(p => p.EmployeeId == employeeId);
+                    if (participant != null)
+                    {
+                        participant.LastReadAt = DateTimeOffset.UtcNow;
+                    }
+                }
+            }
+            StateHasChanged();
+        }
+        catch
+        {
+            // Ignore any errors to prevent breaking the UI
+            StateHasChanged();
+        }
+    }
+
+
+    private string GetLastMessagePreview(Conversation conv)
+    {
+        var lastMessage = conv.Messages?.OrderByDescending(m => m.CreatedAt).FirstOrDefault();
+        if (lastMessage == null)
+        {
+            return "No messages yet";
+        }
+        
+        var preview = lastMessage.Content ?? "";
+        const int maxLength = 50;
+        
+        if (preview.Length > maxLength)
+        {
+            return preview.Substring(0, maxLength) + "...";
+        }
+        
+        return preview;
+    }
+    
+
+    private bool HasUnreadMessages(Conversation conv)
+    {
+        var employeeId = CurrentEmployeeService.CurrentEmployeeId;
+        var participant = conv.Participants.FirstOrDefault(p => p.EmployeeId == employeeId);
+        if (participant?.LastReadAt == null) return true;
+        
+        var latestMessage = conv.Messages.OrderByDescending(m => m.CreatedAt).FirstOrDefault();
+        if (latestMessage == null) return false;
+        
+        return latestMessage.CreatedAt > participant.LastReadAt && latestMessage.SenderId != employeeId;
+    }
+
+    private void ShowNewConversationModal()
+    {
+        showNewConversationModal = true;
+    }
+
+    private async Task HandleConversationCreated(Conversation conversation)
+    {
+        // Force reload when new conversation is created
+        _conversationsLoaded = false;
+        await LoadConversationsAsync();
+        await SelectConversation(conversation.Id);
+        showNewConversationModal = false;
+    }
+
+    private async Task HandleMessageSent()
+    {
+        // Refresh the conversation to get the latest messages
+        if (selectedConversationId.HasValue)
+        {
+            selectedConversation = await ChatService.GetConversationByIdAsync(selectedConversationId.Value);
+            // Clear cache to force reload
+            await JSRuntime.InvokeVoidAsync("eval", $"localStorage.removeItem('{MessagesCacheKey}{selectedConversationId.Value}');");
+            // Force MessageList to refresh
+            if (messageListRef != null)
+            {
+                await messageListRef.RefreshMessagesAsync();
+            }
+            StateHasChanged();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Navigation.LocationChanged -= OnLocationChanged;
+        
+        // Unsubscribe from online status changes
+        SignalRConnectionService.UserOnline -= OnUserOnline;
+        SignalRConnectionService.UserOffline -= OnUserOffline;
+        SignalRConnectionService.OnlineUsersListReceived -= OnOnlineUsersListReceived;
+        
+        if (hubConnection != null)
+        {
+            if (selectedConversationId.HasValue)
+            {
+                await hubConnection.SendAsync("LeaveConversation", selectedConversationId.Value.ToString());
+            }
+            await hubConnection.DisposeAsync();
+        }
+    }
+}
+
+<style>
+.chat-page {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    background: #F4F5F9;
+    overflow: hidden;
+    position: relative;
+    margin: -32px;
+    padding: 0;
+}
+
+.chat-container {
+    display: flex;
+    height: 100%;
+    gap: 0;
+    overflow: hidden;
+    min-height: 0;
+}
+
+.chat-sidebar {
+    width: 320px;
+    background: white;
+    border-right: 1px solid #e5e7eb;
+    display: flex;
+    flex-direction: column;
+}
+
+.chat-sidebar-header {
+    padding: 16px;
+    border-bottom: 1px solid #e5e7eb;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.chat-sidebar-header h2 {
+    font-size: 18px;
+    font-weight: 600;
+    margin: 0;
+    font-family: 'Inter', sans-serif;
+    color: #0f172a;
+}
+
+.btn-new-conversation {
+    padding: 6px 12px;
+    background: #2970FE;
+    color: white;
+    border: none;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: 'Inter', sans-serif;
+}
+
+.conversations-list {
+    flex: 1;
+    overflow-y: auto;
+}
+
+.conversation-item {
+    display: flex;
+    align-items: center;
+    padding: 12px 16px;
+    cursor: pointer;
+    border: none;
+    border-bottom: 1px solid #f1f5f9;
+    gap: 12px;
+    transition: background 0.2s;
+    position: relative;
+    z-index: 1;
+    user-select: none;
+    -webkit-user-select: none;
+    background: transparent;
+    width: 100%;
+    text-align: left;
+    font-family: inherit;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.conversation-item:hover {
+    background: #f9fafb;
+}
+
+.conversation-item.active {
+    background: #f1f5f9;
+}
+
+.conversation-avatar {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: #2970FE;
+    color: white;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    font-weight: 600;
+    flex-shrink: 0;
+    position: relative;
+}
+
+.online-indicator {
+    position: absolute;
+    bottom: 0;
+    right: 0;
+    width: 12px;
+    height: 12px;
+    border: 2px solid white;
+    border-radius: 50%;
+    z-index: 1;
+}
+
+.online-indicator.online {
+    background: #10b981;
+}
+
+.online-indicator.offline {
+    background: #9ca3af;
+}
+
+.conversation-info {
+    flex: 1;
+    min-width: 0;
+}
+
+.conversation-name {
+    font-size: 14px;
+    font-weight: 600;
+    color: #0f172a;
+    margin-bottom: 4px;
+    font-family: 'Inter', sans-serif;
+}
+
+.conversation-preview {
+    font-size: 12px;
+    color: #64748b;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 200px;
+}
+
+.unread-badge {
+    width: 8px;
+    height: 8px;
+    background: #2970FE;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+
+.chat-main {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    background: white;
+    min-height: 0;
+    overflow: hidden;
+    height: 100%;
+}
+
+.chat-empty {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #64748b;
+    font-size: 14px;
+}
+
+.chat-header {
+    padding: 16px 24px;
+    border-bottom: 1px solid #e5e7eb;
+    flex-shrink: 0;
+}
+
+.chat-header-info h3 {
+    font-size: 18px;
+    font-weight: 600;
+    margin: 0;
+    font-family: 'Inter', sans-serif;
+    color: #0f172a;
+}
+
+.participants-count {
+    font-size: 12px;
+    color: #64748b;
+    margin-top: 4px;
+}
+
+.loading, .empty-state {
+    padding: 24px;
+    text-align: center;
+    color: #64748b;
+    font-size: 14px;
+}
+</style>

@@ -1,0 +1,366 @@
+@page "/orders"
+@rendermode InteractiveServer
+@using CatalystPOS.Data
+@using CatalystPOS.Services
+@using CatalystPOS.Components.Shared
+@using Microsoft.JSInterop
+@inject PurchaseOrderService PurchaseOrderService
+@inject InventoryService InventoryService
+@inject IJSRuntime JSRuntime
+
+<PageTitle>Purchase Orders</PageTitle>
+
+<div class="orders-page">
+    <div class="orders-header">
+        <h1>Purchase Orders</h1>
+        <div class="header-actions">
+            <button class="btn btn-primary" @onclick="ShowCreatePOModal">
+                Create Purchase Order
+            </button>
+        </div>
+    </div>
+
+    <div class="orders-filters">
+        <div class="filter-group">
+            <label class="filter-label">Status:</label>
+            <select class="form-control" @bind="selectedStatus" @bind:after="OnFilterChanged">
+                <option value="">All</option>
+                <option value="@PurchaseOrderStatus.Pending">Pending</option>
+                <option value="@PurchaseOrderStatus.PartiallyReceived">Partially Received</option>
+                <option value="@PurchaseOrderStatus.Received">Received</option>
+                <option value="@PurchaseOrderStatus.Cancelled">Cancelled</option>
+            </select>
+        </div>
+    </div>
+
+    @if (purchaseOrders == null)
+    {
+        <div class="loading">Loading...</div>
+    }
+    else if (!purchaseOrders.Any())
+    {
+        <div class="empty-state">
+            <p>No purchase orders found. Click "Create Purchase Order" to get started.</p>
+        </div>
+    }
+    else
+    {
+        <div class="orders-table-container">
+            <table class="orders-table">
+                <thead>
+                    <tr>
+                        <th>PO Number</th>
+                        <th>Supplier</th>
+                        <th>Order Date</th>
+                        <th>Expected Date</th>
+                        <th>Items</th>
+                        <th>Total Amount</th>
+                        <th>Status</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var po in purchaseOrders)
+                    {
+                        <tr style="cursor: pointer;" @onclick="() => ShowPODetail(po)">
+                            <td><strong>@po.Number</strong></td>
+                            <td>@po.SupplierName</td>
+                            <td>@po.OrderDate.ToString("MMM d, yyyy")</td>
+                            <td>@(po.ExpectedDate?.ToString("MMM d, yyyy") ?? "-")</td>
+                            <td>@po.Items.Count item(s)</td>
+                            <td>$@po.TotalAmount.ToString("F2")</td>
+                            <td>
+                                <span class="status-badge @GetStatusClass(po.Status)">
+                                    @po.Status
+                                </span>
+                            </td>
+                            <td @onclick:stopPropagation="true">
+                                <div class="action-buttons">
+                                    @if (po.Status == PurchaseOrderStatus.Pending || po.Status == PurchaseOrderStatus.PartiallyReceived)
+                                    {
+                                        <button class="btn-icon" @onclick="() => ShowReceiveModal(po)" title="Receive Items">📦</button>
+                                    }
+                                    @if (po.Status == PurchaseOrderStatus.Pending)
+                                    {
+                                        <button class="btn-icon delete" @onclick="() => CancelPO(po)" title="Cancel">❌</button>
+                                    }
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</div>
+
+@if (showCreatePOModal)
+{
+    <CreatePurchaseOrderModal @bind-IsVisible="showCreatePOModal"
+                               OnPOCreated="OnPOCreated" />
+}
+
+@if (showPODetailModal && selectedPO != null)
+{
+    <PurchaseOrderDetailModal @bind-IsVisible="showPODetailModal"
+                              PurchaseOrder="selectedPO"
+                              OnPOUpdated="OnPOUpdated" />
+}
+
+@if (showReceiveModal && receivingPO != null)
+{
+    <ReceiveItemsModal @bind-IsVisible="showReceiveModal"
+                       PurchaseOrder="receivingPO"
+                       OnItemsReceived="OnItemsReceived" />
+}
+
+@code {
+    private List<PurchaseOrder>? purchaseOrders;
+    private PurchaseOrderStatus? selectedStatus;
+    private bool showCreatePOModal = false;
+    private bool showPODetailModal = false;
+    private bool showReceiveModal = false;
+    private PurchaseOrder? selectedPO;
+    private PurchaseOrder? receivingPO;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadPurchaseOrdersAsync();
+    }
+
+    private async Task LoadPurchaseOrdersAsync()
+    {
+        purchaseOrders = await PurchaseOrderService.GetPurchaseOrdersAsync(selectedStatus);
+    }
+
+    private async Task OnFilterChanged()
+    {
+        await LoadPurchaseOrdersAsync();
+    }
+
+    private void ShowCreatePOModal()
+    {
+        showCreatePOModal = true;
+    }
+
+    private void ShowPODetail(PurchaseOrder po)
+    {
+        selectedPO = po;
+        showPODetailModal = true;
+    }
+
+    private void ShowReceiveModal(PurchaseOrder po)
+    {
+        receivingPO = po;
+        showReceiveModal = true;
+    }
+
+    private async Task OnPOCreated()
+    {
+        showCreatePOModal = false;
+        await LoadPurchaseOrdersAsync();
+    }
+
+    private async Task OnPOUpdated()
+    {
+        showPODetailModal = false;
+        selectedPO = null;
+        await LoadPurchaseOrdersAsync();
+    }
+
+    private async Task OnItemsReceived()
+    {
+        showReceiveModal = false;
+        receivingPO = null;
+        await LoadPurchaseOrdersAsync();
+    }
+
+    private async Task CancelPO(PurchaseOrder po)
+    {
+        if (await JSRuntime.InvokeAsync<bool>("confirm", $"Are you sure you want to cancel purchase order {po.Number}?"))
+        {
+            await PurchaseOrderService.CancelPurchaseOrderAsync(po.Id);
+            await LoadPurchaseOrdersAsync();
+        }
+    }
+
+    private string GetStatusClass(PurchaseOrderStatus status)
+    {
+        return status switch
+        {
+            PurchaseOrderStatus.Pending => "pending",
+            PurchaseOrderStatus.PartiallyReceived => "partial",
+            PurchaseOrderStatus.Received => "received",
+            PurchaseOrderStatus.Cancelled => "cancelled",
+            _ => ""
+        };
+    }
+}
+
+<style>
+.orders-page {
+    font-family: 'Inter', sans-serif;
+}
+
+.orders-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 24px;
+}
+
+.orders-header h1 {
+    font-size: 32px;
+    font-weight: 700;
+    color: #0f172a;
+    margin: 0;
+}
+
+.header-actions {
+    display: flex;
+    gap: 12px;
+}
+
+.orders-filters {
+    display: flex;
+    gap: 16px;
+    margin-bottom: 24px;
+    align-items: center;
+}
+
+.filter-group {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+}
+
+.filter-label {
+    font-size: 14px;
+    font-weight: 500;
+    color: #64748b;
+}
+
+.orders-table-container {
+    background: white;
+    border-radius: 8px;
+    border: 1px solid #e5e7eb;
+    overflow: hidden;
+}
+
+.orders-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.orders-table thead {
+    background: #f8fafc;
+    border-bottom: 2px solid #e5e7eb;
+}
+
+.orders-table th {
+    padding: 12px 16px;
+    text-align: left;
+    font-size: 13px;
+    font-weight: 600;
+    color: #64748b;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.orders-table td {
+    padding: 12px 16px;
+    font-size: 14px;
+    color: #0f172a;
+    border-bottom: 1px solid #f1f5f9;
+}
+
+.orders-table tbody tr:hover {
+    background: #f8fafc;
+}
+
+.status-badge {
+    display: inline-block;
+    padding: 4px 10px;
+    border-radius: 12px;
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.status-badge.pending {
+    background: #fef3c7;
+    color: #92400e;
+}
+
+.status-badge.partial {
+    background: #dbeafe;
+    color: #1e40af;
+}
+
+.status-badge.received {
+    background: #d1fae5;
+    color: #065f46;
+}
+
+.status-badge.cancelled {
+    background: #f3f4f6;
+    color: #6b7280;
+}
+
+.action-buttons {
+    display: flex;
+    gap: 8px;
+}
+
+.btn-icon {
+    background: none;
+    border: none;
+    cursor: pointer;
+    padding: 4px 8px;
+    font-size: 16px;
+    color: #64748b;
+    transition: color 0.2s;
+}
+
+.btn-icon:hover {
+    color: #0f172a;
+}
+
+.btn-icon.delete:hover {
+    color: #dc2626;
+}
+
+.loading, .empty-state {
+    text-align: center;
+    padding: 48px;
+    color: #64748b;
+    font-size: 14px;
+}
+
+.form-control {
+    padding: 10px 12px;
+    border: 1px solid #e5e7eb;
+    border-radius: 6px;
+    font-size: 14px;
+    font-family: 'Inter', sans-serif;
+    min-width: 200px;
+}
+
+.btn-primary {
+    background-color: #2970FE;
+    color: white;
+    border: none;
+    padding: 10px 20px;
+    border-radius: 6px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.2s;
+    font-family: 'Inter', sans-serif;
+}
+
+.btn-primary:hover {
+    background-color: #1450DC;
+}
+</style>

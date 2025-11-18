@@ -1,0 +1,71 @@
+@using CatalystPOS.Data
+@inject NavigationManager Navigation
+
+<div class="card mb-3 ro-card" 
+     draggable="true"
+     @ondragstart="HandleDragStart"
+     @ondragend="HandleDragEnd"
+     data-ro-id="@RepairOrder.Id"
+     @onclick="NavigateToDetail">
+    <div class="card-body">
+        <div class="d-flex justify-content-between align-items-start mb-2">
+            <h6 class="card-title mb-0">@RepairOrder.Number</h6>
+            <span class="badge bg-@GetStatusColor()">@RepairOrder.Status</span>
+        </div>
+        <p class="card-text mb-1">
+            <strong>@RepairOrder.Customer?.FirstName @RepairOrder.Customer?.LastName</strong>
+        </p>
+        <p class="card-text text-muted small mb-1">
+            @RepairOrder.Vehicle?.Year @RepairOrder.Vehicle?.Make @RepairOrder.Vehicle?.Model
+        </p>
+        <p class="card-text text-muted small mb-0">
+            @RepairOrder.OpenedAt.ToString("MM/dd/yyyy")
+        </p>
+    </div>
+</div>
+
+@code {
+    [Parameter] public RepairOrder RepairOrder { get; set; } = null!;
+    [Parameter] public EventCallback<long> OnDragStart { get; set; }
+
+    private bool isDragging = false;
+
+    private void NavigateToDetail()
+    {
+        if (!isDragging)
+        {
+            Navigation.NavigateTo($"/ro/{RepairOrder.Number}");
+        }
+    }
+
+    private async Task HandleDragStart(DragEventArgs e)
+    {
+        isDragging = true;
+        e.DataTransfer.EffectAllowed = "move";
+        await OnDragStart.InvokeAsync(RepairOrder.Id);
+    }
+
+    private void HandleDragEnd(DragEventArgs e)
+    {
+        // Reset dragging state after a short delay to allow drop to complete
+        Task.Delay(100).ContinueWith(_ => {
+            isDragging = false;
+            InvokeAsync(StateHasChanged);
+        });
+    }
+
+    private string GetStatusColor()
+    {
+        return RepairOrder.Status switch
+        {
+            RepairOrderStatus.New => "primary",
+            RepairOrderStatus.Estimates => "warning",
+            RepairOrderStatus.Approved => "info",
+            RepairOrderStatus.InProgress => "success",
+            RepairOrderStatus.Done => "secondary",
+            RepairOrderStatus.Closed => "dark",
+            _ => "secondary"
+        };
+    }
+}
+

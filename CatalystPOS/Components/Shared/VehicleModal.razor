@@ -1,0 +1,461 @@
+@using CatalystPOS.Data
+@using CatalystPOS.Services
+@inject VehicleService VehicleService
+@inject VinDecoderService VinDecoderService
+
+@if (IsVisible)
+{
+    <div class="modal-overlay modal-visible" @onclick="CloseModal">
+        <div class="modal-content" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <h2>@(Vehicle?.Id > 0 ? "Edit Vehicle" : "Add Vehicle")</h2>
+                <button class="modal-close" @onclick="CloseModal">×</button>
+            </div>
+            
+            <EditForm Model="@formVehicle" OnValidSubmit="HandleSubmit">
+                <DataAnnotationsValidator />
+                
+                <div class="modal-body">
+                    @if (Vehicle == null)
+                    {
+                        @if (CustomerId > 0 && Customer != null)
+                        {
+                            <div class="form-section">
+                                <label class="form-label">Customer</label>
+                                <div class="customer-display">
+                                    <div class="customer-info">
+                                        <strong>@Customer.FirstName @Customer.LastName</strong>
+                                        @if (!string.IsNullOrEmpty(Customer.Phone))
+                                        {
+                                            <span class="customer-meta">@Customer.Phone</span>
+                                        }
+                                    </div>
+                                </div>
+                            </div>
+                        }
+                        else if (AllowCustomerSelection && Customers != null)
+                        {
+                            <div class="form-section">
+                                <label class="form-label">Customer <span class="required">*</span></label>
+                                <select class="form-control" @bind="formVehicle.CustomerId">
+                                    <option value="0">Select Customer</option>
+                                    @foreach (var customer in Customers)
+                                    {
+                                        <option value="@customer.Id">@customer.FirstName @customer.LastName</option>
+                                    }
+                                </select>
+                                @if (formVehicle.CustomerId == 0 && showValidation)
+                                {
+                                    <span class="validation-message">Customer is required</span>
+                                }
+                            </div>
+                        }
+                    }
+
+                    <div class="form-section">
+                        <label class="form-label">VIN <span class="required">*</span></label>
+                        <InputText class="@($"form-control {((vinValidationError || vinDuplicateError) ? "invalid-vin" : "")}")" 
+                                   Value="@formVehicle.Vin"
+                                   ValueChanged="@((string? value) => { formVehicle.Vin = value?.ToUpper().Replace(" ", "").Replace("-", "") ?? string.Empty; _ = ValidateVinAsync(); })"
+                                   ValueExpression="@(() => formVehicle.Vin)"
+                                   maxlength="17"
+                                   style="text-transform: uppercase;" />
+                        <ValidationMessage For="@(() => formVehicle.Vin)" />
+                        @if (vinValidationError && !string.IsNullOrWhiteSpace(formVehicle.Vin))
+                        {
+                            <span class="validation-message vin-error">Invalid VIN - checksum validation failed</span>
+                        }
+                        @if (vinDuplicateError && !string.IsNullOrWhiteSpace(formVehicle.Vin))
+                        {
+                            <span class="validation-message vin-error">This VIN already exists in the database</span>
+                        }
+                    </div>
+
+                    <div class="form-row">
+                        <div class="form-section">
+                            <label class="form-label">Year</label>
+                            <InputNumber class="form-control" 
+                                         @bind-Value="formVehicle.Year"
+                                         min="1900"
+                                         max="@(DateTime.Now.Year + 1)" />
+                        </div>
+
+                        <div class="form-section">
+                            <label class="form-label">Make</label>
+                            <InputText class="form-control" 
+                                       @bind-Value="formVehicle.Make"
+                                       maxlength="64" />
+                        </div>
+                    </div>
+
+                    <div class="form-row">
+                        <div class="form-section">
+                            <label class="form-label">Model</label>
+                            <InputText class="form-control" 
+                                       @bind-Value="formVehicle.Model"
+                                       maxlength="64" />
+                        </div>
+
+                        <div class="form-section">
+                            <label class="form-label">Trim</label>
+                            <InputText class="form-control" 
+                                       @bind-Value="formVehicle.Trim"
+                                       maxlength="64" />
+                        </div>
+                    </div>
+
+                    <div class="form-row">
+                        <div class="form-section">
+                            <label class="form-label">License Plate</label>
+                            <InputText class="form-control" 
+                                       @bind-Value="formVehicle.Plate"
+                                       maxlength="16" />
+                        </div>
+                    </div>
+                </div>
+
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" @onclick="CloseModal">Cancel</button>
+                    <button type="submit" class="btn btn-primary" disabled="@(isSubmitting || (Vehicle == null && !AllowCustomerSelection && CustomerId == 0) || (Vehicle == null && AllowCustomerSelection && formVehicle.CustomerId == 0) || vinValidationError)">
+                        @(isSubmitting ? (Vehicle?.Id > 0 ? "Saving..." : "Creating...") : (Vehicle?.Id > 0 ? "Save Changes" : "+ Add Vehicle"))
+                    </button>
+                </div>
+            </EditForm>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsVisible { get; set; }
+    [Parameter] public EventCallback<bool> IsVisibleChanged { get; set; }
+    [Parameter] public Vehicle? Vehicle { get; set; }
+    [Parameter] public long? CustomerId { get; set; }
+    [Parameter] public Customer? Customer { get; set; }
+    [Parameter] public List<Customer>? Customers { get; set; }
+    [Parameter] public bool AllowCustomerSelection { get; set; } = false;
+    [Parameter] public EventCallback<Vehicle> OnVehicleSaved { get; set; }
+
+    private Vehicle formVehicle = new();
+    private bool isSubmitting = false;
+    private bool vinValidationError = false;
+    private bool vinDuplicateError = false;
+    private bool showValidation = false;
+
+    protected override void OnParametersSet()
+    {
+        if (IsVisible)
+        {
+            if (Vehicle != null)
+            {
+                formVehicle = new Vehicle
+                {
+                    Id = Vehicle.Id,
+                    Vin = Vehicle.Vin ?? string.Empty,
+                    Year = Vehicle.Year,
+                    Make = Vehicle.Make,
+                    Model = Vehicle.Model,
+                    Trim = Vehicle.Trim,
+                    Plate = Vehicle.Plate,
+                    Mileage = Vehicle.Mileage,
+                    CustomerId = Vehicle.CustomerId
+                };
+            }
+            else
+            {
+                formVehicle = new Vehicle
+                {
+                    CustomerId = AllowCustomerSelection ? 0 : (CustomerId ?? 0),
+                    Vin = string.Empty,
+                    Year = null,
+                    Make = null,
+                    Model = null,
+                    Trim = null,
+                    Plate = null,
+                    Mileage = null
+                };
+            }
+            vinValidationError = false;
+            vinDuplicateError = false;
+            if (!string.IsNullOrWhiteSpace(formVehicle.Vin))
+            {
+                _ = ValidateVinAsync();
+            }
+        }
+    }
+
+    private async Task ValidateVinAsync()
+    {
+        vinDuplicateError = false;
+        
+        if (string.IsNullOrWhiteSpace(formVehicle.Vin))
+        {
+            vinValidationError = false;
+            return;
+        }
+        
+        var normalizedVin = formVehicle.Vin.ToUpper().Replace(" ", "").Replace("-", "");
+        if (normalizedVin.Length != 17)
+        {
+            vinValidationError = true;
+            StateHasChanged();
+            return;
+        }
+        
+        vinValidationError = !VinDecoderService.ValidateVinChecksum(normalizedVin);
+        
+        if (!vinValidationError)
+        {
+            var excludeId = Vehicle?.Id > 0 ? Vehicle.Id : (long?)null;
+            vinDuplicateError = await VehicleService.VinExistsAsync(normalizedVin, excludeId);
+        }
+        
+        StateHasChanged();
+    }
+
+    private async Task HandleSubmit()
+    {
+        showValidation = true;
+        
+        if (string.IsNullOrWhiteSpace(formVehicle.Vin))
+        {
+            return;
+        }
+
+        await ValidateVinAsync();
+        if (vinValidationError || vinDuplicateError)
+        {
+            return;
+        }
+
+        if (Vehicle == null)
+        {
+            if (AllowCustomerSelection && formVehicle.CustomerId == 0)
+            {
+                return;
+            }
+            if (!AllowCustomerSelection && CustomerId == 0)
+            {
+                return;
+            }
+        }
+
+        formVehicle.Vin = formVehicle.Vin.ToUpper().Replace(" ", "").Replace("-", "");
+
+        isSubmitting = true;
+        try
+        {
+            Vehicle savedVehicle;
+            
+            if (Vehicle?.Id > 0)
+            {
+                formVehicle.CustomerId = Vehicle.CustomerId;
+                await VehicleService.UpdateAsync(formVehicle);
+                savedVehicle = formVehicle;
+            }
+            else
+            {
+                formVehicle.CustomerId = AllowCustomerSelection ? formVehicle.CustomerId : (CustomerId ?? 0);
+                savedVehicle = await VehicleService.CreateAsync(formVehicle);
+            }
+            
+            await OnVehicleSaved.InvokeAsync(savedVehicle);
+            await CloseModal();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error saving vehicle: {ex.Message}");
+        }
+        finally
+        {
+            isSubmitting = false;
+        }
+    }
+
+    private async Task CloseModal()
+    {
+        await IsVisibleChanged.InvokeAsync(false);
+    }
+}
+
+<style>
+    .modal-overlay {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        background-color: rgba(0, 0, 0, 0.5);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        z-index: 2000;
+    }
+
+    .modal-visible {
+        display: flex;
+    }
+
+    .modal-content {
+        background: white;
+        border-radius: 8px;
+        width: 90%;
+        max-width: 600px;
+        max-height: 90vh;
+        overflow-y: auto;
+        box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+    }
+
+    .modal-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 20px 24px;
+        border-bottom: 1px solid #e5e7eb;
+    }
+
+    .modal-header h2 {
+        margin: 0;
+        font-size: 24px;
+        font-weight: 600;
+        color: #0f172a;
+    }
+
+    .modal-close {
+        background: none;
+        border: none;
+        font-size: 28px;
+        color: #94a3b8;
+        cursor: pointer;
+        padding: 0;
+        width: 32px;
+        height: 32px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 4px;
+        transition: all 0.2s;
+    }
+
+    .modal-close:hover {
+        background-color: #f1f5f9;
+        color: #0f172a;
+    }
+
+    .modal-body {
+        padding: 24px;
+    }
+
+    .form-section {
+        margin-bottom: 20px;
+    }
+
+    .form-row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 16px;
+    }
+
+    .form-label {
+        display: block;
+        margin-bottom: 8px;
+        font-weight: 500;
+        color: #0f172a;
+        font-size: 14px;
+    }
+
+    .required {
+        color: #dc2626;
+    }
+
+    .form-control {
+        width: 100%;
+        padding: 10px 12px;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        font-size: 14px;
+        transition: all 0.2s;
+    }
+
+    .form-control:focus {
+        outline: none;
+        border-color: #2970FE;
+        box-shadow: 0 0 0 3px rgba(41, 112, 254, 0.1);
+    }
+
+    .customer-display {
+        padding: 12px;
+        background-color: #f8f9fa;
+        border-radius: 6px;
+        border: 1px solid #e5e7eb;
+    }
+
+    .customer-info {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+    }
+
+    .customer-meta {
+        font-size: 12px;
+        color: #64748b;
+    }
+
+    .modal-footer {
+        display: flex;
+        justify-content: flex-end;
+        gap: 12px;
+        padding: 20px 24px;
+        border-top: 1px solid #e5e7eb;
+    }
+
+    .btn {
+        padding: 8.5px 17px;
+        border-radius: 6px;
+        font-size: 11.9px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: all 0.2s;
+        border: none;
+    }
+
+    .btn-primary {
+        background-color: #2970FE;
+        color: white;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+        background-color: #1450DC;
+    }
+
+    .btn-primary:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+    }
+
+    .btn-secondary {
+        background-color: #f1f5f9;
+        color: #0f172a;
+    }
+
+    .btn-secondary:hover {
+        background-color: #e5e7eb;
+    }
+
+    .validation-message {
+        color: #dc2626;
+        font-size: 12px;
+        margin-top: 4px;
+        display: block;
+    }
+
+    .vin-error {
+        color: #dc2626;
+        font-weight: 500;
+    }
+
+    .invalid-vin {
+        border-color: #dc2626 !important;
+        box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.1) !important;
+    }
+</style>
+

@@ -1,0 +1,813 @@
+@using CatalystPOS.Data
+@using CatalystPOS.Services
+@inject RepairOrderService RepairOrderService
+@inject CustomerService CustomerService
+@inject VehicleService VehicleService
+@inject NavigationManager Navigation
+
+@if (IsVisible)
+{
+<div class="modal-overlay modal-visible" @onclick="CloseModal">
+    <div class="modal-content" @onclick:stopPropagation="true">
+        <div class="modal-header">
+            <h2>Repair Order</h2>
+            <button class="modal-close" @onclick="CloseModal">×</button>
+        </div>
+        
+        <EditForm Model="@formModel" OnValidSubmit="HandleSubmit">
+            <DataAnnotationsValidator />
+            
+            <div class="modal-body">
+                <div class="form-section">
+                    <label class="form-label">Customer</label>
+                    <div class="search-input-group">
+                        <input type="text" 
+                               class="form-control search-input" 
+                               placeholder="Search by name, phone, plate #, VIN or email"
+                               @bind="customerSearchText"
+                               @bind:event="oninput"
+                               @onkeyup="OnCustomerSearchKeyup" />
+                        <span class="search-icon">🔍</span>
+                        <button type="button" class="btn-add" @onclick="ShowAddCustomer">+ Add Customer</button>
+                    </div>
+                    @if (selectedCustomerId == 0 && showValidation)
+                    {
+                        <span class="validation-message">Customer is required</span>
+                    }
+                    @if (filteredCustomers.Any() && customerSearchText.Length > 0)
+                    {
+                        <div class="search-results">
+                            @foreach (var customer in filteredCustomers.Take(5))
+                            {
+                                <div class="search-result-item" @onclick="() => SelectCustomer(customer)">
+                                    <div>@customer.FirstName @customer.LastName</div>
+                                    @if (!string.IsNullOrEmpty(customer.Phone))
+                                    {
+                                        <div class="search-result-meta">@customer.Phone</div>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+
+                <div class="form-section">
+                    <label class="form-label">Vehicle</label>
+                    <div class="search-input-group">
+                        <input type="text" 
+                               class="form-control search-input @(selectedCustomerId == 0 ? "disabled" : "")" 
+                               placeholder="Search vehicles"
+                               @bind="vehicleSearchText"
+                               @bind:event="oninput"
+                               disabled="@(selectedCustomerId == 0)"
+                               @onkeyup="OnVehicleSearchKeyup" />
+                        <span class="search-icon">🔍</span>
+                        <button type="button" class="btn-add" @onclick="ShowAddVehicleModal" disabled="@(selectedCustomerId == 0)">+ Add Vehicle</button>
+                    </div>
+                    @if (selectedVehicleId == 0 && showValidation)
+                    {
+                        <span class="validation-message">Vehicle is required</span>
+                    }
+                    @if (filteredVehicles.Any() && vehicleSearchText.Length > 0 && selectedCustomerId > 0)
+                    {
+                        <div class="search-results">
+                            @foreach (var vehicle in filteredVehicles.Take(5))
+                            {
+                                <div class="search-result-item" @onclick="() => SelectVehicle(vehicle)">
+                                    <div>@vehicle.Year @vehicle.Make @vehicle.Model</div>
+                                    @if (!string.IsNullOrEmpty(vehicle.Plate))
+                                    {
+                                        <div class="search-result-meta">@vehicle.Plate</div>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+
+                <div class="form-section">
+                    <label class="form-label">Odometer in</label>
+                    <div class="odometer-group">
+                        <input type="number" 
+                               class="form-control odometer-input" 
+                               placeholder="Enter odometer in"
+                               @bind="odometerIn"
+                               @bind:event="oninput" />
+                        <label class="checkbox-label">
+                            <input type="checkbox" @bind="odometerNotWorking" />
+                            <span>Odometer not working</span>
+                            <span class="help-icon" title="Check this if the odometer is not functioning">?</span>
+                        </label>
+                    </div>
+                </div>
+
+                <div class="form-section">
+                    <label class="form-label">Appointment option</label>
+                    <select class="form-control" @bind="appointmentOption">
+                        <option value="Drop-off Vehicle">Drop-off Vehicle</option>
+                        <option value="Wait for Vehicle">Wait for Vehicle</option>
+                        <option value="Appointment Scheduled">Appointment Scheduled</option>
+                    </select>
+                </div>
+
+                <div class="form-section">
+                    <label class="form-label">Labor Rate</label>
+                    <select class="form-control" @bind="laborRate">
+                        <option value="Retail - $158.40">Retail - $158.40</option>
+                        <option value="Warranty - $120.00">Warranty - $120.00</option>
+                        <option value="Internal - $100.00">Internal - $100.00</option>
+                    </select>
+                </div>
+
+                <div class="form-section">
+                    <label class="form-label">Customer states</label>
+                    <div class="concern-group">
+                        <div class="concern-input-group">
+                            <input type="text" 
+                                   class="form-control concern-input" 
+                                   placeholder="Enter vehicle concern"
+                                   @bind="currentConcern"
+                                   @bind:event="oninput"
+                                   @onkeypress="OnConcernKeyPress" />
+                            <button type="button" class="btn-enter" @onclick="AddConcern">Enter</button>
+                        </div>
+                        <button type="button" class="btn-add-concern" @onclick="AddConcern">+ Add Concern</button>
+                    </div>
+                    @if (concerns.Any())
+                    {
+                        <div class="concerns-list">
+                            @foreach (var concern in concerns)
+                            {
+                                <div class="concern-item">
+                                    <span>@concern</span>
+                                    <button type="button" class="concern-remove" @onclick="() => RemoveConcern(concern)">×</button>
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+
+                <div class="form-section">
+                    <label class="form-label">Marketing source</label>
+                    <select class="form-control" @bind="marketingSource">
+                        <option value="No marketing source">No marketing source</option>
+                        <option value="Google Search">Google Search</option>
+                        <option value="Referral">Referral</option>
+                        <option value="Walk-in">Walk-in</option>
+                        <option value="Repeat Customer">Repeat Customer</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" @onclick="CloseModal">Cancel</button>
+                <button type="submit" class="btn btn-primary" disabled="@(isSubmitting)">
+                    @(isSubmitting ? "Creating..." : "+ Create Repair Order")
+                </button>
+            </div>
+        </EditForm>
+    </div>
+</div>
+}
+
+<VehicleModal IsVisible="showNewVehicleModal"
+              IsVisibleChanged="@((bool visible) => { showNewVehicleModal = visible; })"
+              CustomerId="@selectedCustomerId"
+              Customer="@selectedCustomer"
+              OnVehicleSaved="OnVehicleCreated" />
+
+@code {
+    [Parameter] public bool IsVisible { get; set; }
+    [Parameter] public EventCallback<bool> IsVisibleChanged { get; set; }
+
+    private RepairOrder newRo = new();
+    private object formModel = new { };
+    private List<Customer> customers = new();
+    private List<Customer> filteredCustomers = new();
+    private List<Vehicle> availableVehicles = new();
+    private List<Vehicle> filteredVehicles = new();
+    private long selectedCustomerId = 0;
+    private Customer? selectedCustomer;
+    private long selectedVehicleId = 0;
+    private string customerSearchText = string.Empty;
+    private string vehicleSearchText = string.Empty;
+    private bool showNewVehicleModal = false;
+    private string currentConcern = string.Empty;
+    private List<string> concerns = new();
+    private int? odometerIn;
+    private bool odometerNotWorking = false;
+    private string appointmentOption = "Drop-off Vehicle";
+    private string laborRate = "Retail - $158.40";
+    private string marketingSource = "No marketing source";
+    private bool isSubmitting = false;
+    private bool showValidation = false;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (IsVisible)
+        {
+            await LoadDataAsync();
+            StateHasChanged();
+        }
+    }
+
+    private async Task LoadDataAsync()
+    {
+        customers = await CustomerService.GetAllAsync();
+        newRo = new RepairOrder();
+        formModel = new { };
+        selectedCustomerId = 0;
+        selectedCustomer = null;
+        selectedVehicleId = 0;
+        availableVehicles.Clear();
+        filteredCustomers.Clear();
+        filteredVehicles.Clear();
+        customerSearchText = string.Empty;
+        vehicleSearchText = string.Empty;
+        concerns.Clear();
+        currentConcern = string.Empty;
+        odometerIn = null;
+        odometerNotWorking = false;
+        appointmentOption = "Drop-off Vehicle";
+        laborRate = "Retail - $158.40";
+        marketingSource = "No marketing source";
+        showValidation = false;
+        showNewVehicleModal = false;
+    }
+
+    private void OnCustomerSearchKeyup(KeyboardEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(customerSearchText))
+        {
+            filteredCustomers.Clear();
+            return;
+        }
+
+        var searchLower = customerSearchText.ToLower();
+        filteredCustomers = customers.Where(c =>
+            (c.FirstName + " " + c.LastName).ToLower().Contains(searchLower) ||
+            (c.Phone ?? "").Contains(customerSearchText) ||
+            (c.Email ?? "").ToLower().Contains(searchLower)
+        ).ToList();
+        StateHasChanged();
+    }
+
+    private void SelectCustomer(Customer customer)
+    {
+        selectedCustomerId = customer.Id;
+        selectedCustomer = customer;
+        newRo.CustomerId = customer.Id;
+        customerSearchText = $"{customer.FirstName} {customer.LastName}";
+        filteredCustomers.Clear();
+        _ = LoadVehiclesForCustomer();
+        StateHasChanged();
+    }
+
+    private async Task LoadVehiclesForCustomer()
+    {
+        if (selectedCustomerId > 0)
+        {
+            var customer = await CustomerService.GetByIdAsync(selectedCustomerId);
+            availableVehicles = customer?.Vehicles ?? new List<Vehicle>();
+            
+            // Don't auto-select if there are multiple vehicles
+            if (availableVehicles.Count == 1 && selectedVehicleId == 0)
+            {
+                SelectVehicle(availableVehicles[0]);
+            }
+            else if (availableVehicles.Count == 0)
+            {
+                selectedVehicleId = 0;
+                newRo.VehicleId = 0;
+            }
+        }
+        else
+        {
+            availableVehicles.Clear();
+            newRo.VehicleId = 0;
+            selectedVehicleId = 0;
+        }
+    }
+
+    private void OnVehicleSearchKeyup(KeyboardEventArgs e)
+    {
+        if (selectedCustomerId == 0 || string.IsNullOrWhiteSpace(vehicleSearchText))
+        {
+            filteredVehicles.Clear();
+            return;
+        }
+
+        var searchLower = vehicleSearchText.ToLower();
+        filteredVehicles = availableVehicles.Where(v =>
+            (v.Year?.ToString() ?? "").Contains(vehicleSearchText) ||
+            (v.Make ?? "").ToLower().Contains(searchLower) ||
+            (v.Model ?? "").ToLower().Contains(searchLower) ||
+            (v.Plate ?? "").ToLower().Contains(searchLower) ||
+            (v.Vin ?? "").ToLower().Contains(searchLower)
+        ).ToList();
+        StateHasChanged();
+    }
+
+    private void SelectVehicle(Vehicle vehicle)
+    {
+        selectedVehicleId = vehicle.Id;
+        newRo.VehicleId = vehicle.Id;
+        vehicleSearchText = $"{vehicle.Year} {vehicle.Make} {vehicle.Model}";
+        if (!string.IsNullOrEmpty(vehicle.Plate))
+        {
+            vehicleSearchText += $" ({vehicle.Plate})";
+        }
+        filteredVehicles.Clear();
+        StateHasChanged();
+    }
+
+    private void OnConcernKeyPress(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+        {
+            AddConcern();
+        }
+    }
+
+    private void AddConcern()
+    {
+        if (!string.IsNullOrWhiteSpace(currentConcern))
+        {
+            concerns.Add(currentConcern.Trim());
+            currentConcern = string.Empty;
+            StateHasChanged();
+        }
+    }
+
+    private void RemoveConcern(string concern)
+    {
+        concerns.Remove(concern);
+        StateHasChanged();
+    }
+
+    private void ShowAddCustomer()
+    {
+        // TODO: Open add customer modal
+    }
+
+    private void ShowAddVehicleModal()
+    {
+        if (selectedCustomerId > 0)
+        {
+            showNewVehicleModal = true;
+        }
+    }
+
+    private async Task OnVehicleCreated(Vehicle vehicle)
+    {
+        // Reload vehicles for the customer
+        await LoadVehiclesForCustomer();
+        
+        // Select the newly created vehicle
+        SelectVehicle(vehicle);
+        
+        showNewVehicleModal = false;
+        StateHasChanged();
+    }
+
+    private async Task HandleSubmit()
+    {
+        showValidation = true;
+        
+        if (selectedCustomerId == 0 || selectedVehicleId == 0)
+        {
+            return;
+        }
+
+        isSubmitting = true;
+        try
+        {
+            newRo.CustomerId = selectedCustomerId;
+            newRo.VehicleId = selectedVehicleId;
+            
+            // Build notes from form data
+            var notesParts = new List<string>();
+            if (odometerIn.HasValue)
+            {
+                notesParts.Add($"Odometer in: {odometerIn.Value}{(odometerNotWorking ? " (not working)" : "")}");
+            }
+            if (!string.IsNullOrEmpty(appointmentOption))
+            {
+                notesParts.Add($"Appointment: {appointmentOption}");
+            }
+            if (!string.IsNullOrEmpty(laborRate))
+            {
+                notesParts.Add($"Labor Rate: {laborRate}");
+            }
+            if (concerns.Any())
+            {
+                notesParts.Add($"Concerns: {string.Join(", ", concerns)}");
+            }
+            if (!string.IsNullOrEmpty(marketingSource) && marketingSource != "No marketing source")
+            {
+                notesParts.Add($"Marketing Source: {marketingSource}");
+            }
+            
+            newRo.Notes = string.Join("\n", notesParts);
+            
+            var createdRo = await RepairOrderService.CreateAsync(newRo);
+            await IsVisibleChanged.InvokeAsync(false);
+            Navigation.NavigateTo($"/ro/{createdRo.Number}");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error creating RO: {ex.Message}");
+        }
+        finally
+        {
+            isSubmitting = false;
+        }
+    }
+
+    private async Task CloseModal()
+    {
+        await IsVisibleChanged.InvokeAsync(false);
+    }
+}
+
+<style>
+    .modal-overlay {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        background-color: rgba(0, 0, 0, 0.5);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        z-index: 1000;
+    }
+
+    .modal-visible {
+        display: flex;
+    }
+
+    .modal-content {
+        background: white;
+        border-radius: 8px;
+        width: 90%;
+        max-width: 800px;
+        max-height: 90vh;
+        overflow-y: auto;
+        box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+    }
+
+    .modal-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 20px 24px;
+        border-bottom: 1px solid #e5e7eb;
+    }
+
+    .modal-header h2 {
+        margin: 0;
+        font-size: 24px;
+        font-weight: 600;
+        color: #0f172a;
+    }
+
+    .modal-close {
+        background: none;
+        border: none;
+        font-size: 28px;
+        color: #94a3b8;
+        cursor: pointer;
+        padding: 0;
+        width: 32px;
+        height: 32px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 4px;
+        transition: all 0.2s;
+    }
+
+    .modal-close:hover {
+        background-color: #f1f5f9;
+        color: #0f172a;
+    }
+
+    .modal-body {
+        padding: 24px;
+    }
+
+    .form-section {
+        margin-bottom: 24px;
+        border-bottom: 1px solid #e5e7eb;
+        padding-bottom: 20px;
+    }
+
+    .form-section:last-of-type {
+        border-bottom: none;
+    }
+
+    .form-label {
+        display: block;
+        margin-bottom: 8px;
+        font-weight: 500;
+        color: #0f172a;
+        font-size: 14px;
+    }
+
+    .search-input-group {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        position: relative;
+    }
+
+    .search-input {
+        flex: 1;
+        padding: 10px 40px 10px 12px;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        font-size: 14px;
+        transition: all 0.2s;
+    }
+
+    .search-input:focus {
+        outline: none;
+        border-color: #2970FE;
+        box-shadow: 0 0 0 3px rgba(74, 158, 255, 0.1);
+    }
+
+    .search-input.disabled {
+        background-color: #f8f9fa;
+        cursor: not-allowed;
+    }
+
+    .search-icon {
+        position: absolute;
+        right: 120px;
+        color: #94a3b8;
+        pointer-events: none;
+    }
+
+    .btn-add {
+        padding: 10px 16px;
+        background-color: #f1f5f9;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        font-size: 14px;
+        font-weight: 500;
+        color: #0f172a;
+        cursor: pointer;
+        transition: all 0.2s;
+        white-space: nowrap;
+    }
+
+    .btn-add:hover:not(:disabled) {
+        background-color: #e5e7eb;
+    }
+
+    .btn-add:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+    }
+
+    .search-results {
+        margin-top: 8px;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        background: white;
+        max-height: 200px;
+        overflow-y: auto;
+        box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+    }
+
+    .search-result-item {
+        padding: 12px;
+        cursor: pointer;
+        border-bottom: 1px solid #f1f5f9;
+        transition: background-color 0.2s;
+    }
+
+    .search-result-item:hover {
+        background-color: #f8f9fa;
+    }
+
+    .search-result-item:last-child {
+        border-bottom: none;
+    }
+
+    .search-result-meta {
+        font-size: 12px;
+        color: #64748b;
+        margin-top: 4px;
+    }
+
+    .odometer-group {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+    }
+
+    .odometer-input {
+        flex: 1;
+        max-width: 200px;
+        padding: 10px 12px;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        font-size: 14px;
+    }
+
+    .odometer-input:focus {
+        outline: none;
+        border-color: #2970FE;
+        box-shadow: 0 0 0 3px rgba(74, 158, 255, 0.1);
+    }
+
+    .checkbox-label {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 14px;
+        color: #0f172a;
+        cursor: pointer;
+    }
+
+    .checkbox-label input[type="checkbox"] {
+        cursor: pointer;
+    }
+
+    .help-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        background-color: #e5e7eb;
+        color: #64748b;
+        font-size: 12px;
+        cursor: help;
+        margin-left: 4px;
+    }
+
+    .form-control {
+        width: 100%;
+        padding: 10px 12px;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        font-size: 14px;
+        transition: all 0.2s;
+    }
+
+    .form-control:focus {
+        outline: none;
+        border-color: #2970FE;
+        box-shadow: 0 0 0 3px rgba(74, 158, 255, 0.1);
+    }
+
+    .concern-group {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+    }
+
+    .concern-input-group {
+        display: flex;
+        gap: 8px;
+    }
+
+    .concern-input {
+        flex: 1;
+        padding: 10px 12px;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        font-size: 14px;
+    }
+
+    .concern-input:focus {
+        outline: none;
+        border-color: #2970FE;
+        box-shadow: 0 0 0 3px rgba(74, 158, 255, 0.1);
+    }
+
+    .btn-enter {
+        padding: 10px 20px;
+        background-color: #f1f5f9;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        font-size: 14px;
+        font-weight: 500;
+        color: #0f172a;
+        cursor: pointer;
+        transition: all 0.2s;
+        white-space: nowrap;
+    }
+
+    .btn-enter:hover {
+        background-color: #e5e7eb;
+    }
+
+    .btn-add-concern {
+        padding: 10px 16px;
+        background-color: #f1f5f9;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        font-size: 14px;
+        font-weight: 500;
+        color: #0f172a;
+        cursor: pointer;
+        transition: all 0.2s;
+        align-self: flex-start;
+    }
+
+    .btn-add-concern:hover {
+        background-color: #e5e7eb;
+    }
+
+    .concerns-list {
+        margin-top: 12px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+
+    .concern-item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 12px;
+        background-color: #f1f5f9;
+        border-radius: 6px;
+        font-size: 14px;
+    }
+
+    .concern-remove {
+        background: none;
+        border: none;
+        color: #64748b;
+        cursor: pointer;
+        font-size: 18px;
+        padding: 0;
+        width: 20px;
+        height: 20px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 4px;
+        transition: all 0.2s;
+    }
+
+    .concern-remove:hover {
+        background-color: #e5e7eb;
+        color: #0f172a;
+    }
+
+    .modal-footer {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 20px 24px;
+        border-top: 1px solid #e5e7eb;
+    }
+
+    .btn {
+        padding: 8.5px 17px;
+        border-radius: 6px;
+        font-size: 11.9px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: all 0.2s;
+        border: none;
+    }
+
+    .btn-primary {
+        background-color: #2970FE;
+        color: white;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+        background-color: #1450DC;
+    }
+
+    .btn-primary:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+    }
+
+    .btn-secondary {
+        background-color: #f1f5f9;
+        color: #0f172a;
+    }
+
+    .btn-secondary:hover {
+        background-color: #e5e7eb;
+    }
+
+    .validation-message {
+        color: #dc2626;
+        font-size: 12px;
+        margin-top: 4px;
+        display: block;
+    }
+</style>

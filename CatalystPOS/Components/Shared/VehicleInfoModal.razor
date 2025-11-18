@@ -1,0 +1,798 @@
+@using CatalystPOS.Data
+@using CatalystPOS.Services
+@inject VehicleService VehicleService
+@inject RepairOrderService RepairOrderService
+
+@if (IsVisible)
+{
+    <div class="modal-overlay" @onclick="CloseModal">
+        <div class="modal-content" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <h2>Vehicle Information</h2>
+                <div class="header-actions">
+                    @if (!isEditMode)
+                    {
+                        <button class="btn btn-secondary btn-sm" @onclick="EnableEditMode">Edit</button>
+                    }
+                    <button class="modal-close" @onclick="CloseModal">×</button>
+                </div>
+            </div>
+            <div class="modal-body">
+                @if (currentVehicle != null)
+                {
+                    @if (isEditMode)
+                    {
+                        <EditForm Model="@editVehicle" OnValidSubmit="HandleSave">
+                            <div class="vehicle-details">
+                                <div class="detail-row">
+                                    <span class="detail-label">Year:</span>
+                                    <span class="detail-value">@(currentVehicle.Year?.ToString() ?? "-")</span>
+                                </div>
+                                <div class="detail-row">
+                                    <span class="detail-label">Make:</span>
+                                    <span class="detail-value">@(currentVehicle.Make ?? "-")</span>
+                                </div>
+                                <div class="detail-row">
+                                    <span class="detail-label">Model:</span>
+                                    <span class="detail-value">@(currentVehicle.Model ?? "-")</span>
+                                </div>
+                                <div class="detail-row">
+                                    <span class="detail-label">Trim:</span>
+                                    <span class="detail-value">@(currentVehicle.Trim ?? "-")</span>
+                                </div>
+                                <div class="detail-row">
+                                    <span class="detail-label">VIN <span class="required">*</span>:</span>
+                                    <div style="flex: 1;">
+                                        <input type="text" 
+                                               class="@($"form-control {((vinValidationError || vinDuplicateError) ? "invalid-vin" : "")}")" 
+                                               value="@editVehicle.Vin"
+                                               @oninput="@((ChangeEventArgs e) => { editVehicle.Vin = e.Value?.ToString()?.ToUpper() ?? string.Empty; _ = ValidateVinAsync(); })"
+                                               maxlength="17"
+                                               style="text-transform: uppercase;" />
+                                        @if (vinValidationError && !string.IsNullOrWhiteSpace(editVehicle.Vin))
+                                        {
+                                            <span class="validation-message vin-error">Invalid VIN - checksum validation failed</span>
+                                        }
+                                        @if (vinDuplicateError && !string.IsNullOrWhiteSpace(editVehicle.Vin))
+                                        {
+                                            <span class="validation-message vin-error">This VIN already exists in the database</span>
+                                        }
+                                    </div>
+                                </div>
+                                <div class="detail-row">
+                                    <span class="detail-label">License Plate:</span>
+                                    <InputText class="form-control" @bind-Value="editVehicle.Plate" maxlength="16" />
+                                </div>
+                                <div class="detail-row">
+                                    <span class="detail-label">Starting Mileage:</span>
+                                    <span class="detail-value">@(startingMileage?.ToString("N0") ?? "-")</span>
+                                </div>
+                        @if (currentVehicle.VinData != null)
+                        {
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.BodyType))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Body Type:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.BodyType</span>
+                                </div>
+                            }
+                            @if (currentVehicle.VinData.EngineSize.HasValue)
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Engine Size:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.EngineSize.Value.ToString("0.#") L</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.EngineCylinders))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Engine Cylinders:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.EngineCylinders</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.EngineConfiguration))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Engine Configuration:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.EngineConfiguration</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.DriveType))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Drive Type:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.DriveType</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.Transmission))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Transmission:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.Transmission</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.FuelType))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Fuel Type:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.FuelType</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.ManufacturerName))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Manufacturer:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.ManufacturerName</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.Series))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Series:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.Series</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.VehicleType))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Vehicle Type:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.VehicleType</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.Doors))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Doors:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.Doors</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.PlantCountry))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Plant Country:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.PlantCountry</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.GVWR))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">GVWR:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.GVWR</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.BedType))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Bed Type:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.BedType</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.CabType))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Cab Type:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.CabType</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.EngineModel))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Engine Model:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.EngineModel</span>
+                                </div>
+                            }
+                        }
+                            </div>
+                            
+                            <div class="vehicle-notes-section">
+                                <label class="notes-label">Vehicle Notes</label>
+                                <textarea class="notes-textarea" 
+                                          @bind="vehicleNotes"
+                                          placeholder="Add notes about this vehicle..."></textarea>
+                            </div>
+                            
+                            <div class="modal-footer">
+                                <button type="button" class="btn btn-secondary" @onclick="CancelEdit">Cancel</button>
+                                <button type="submit" class="btn btn-primary" disabled="@(isSaving || vinValidationError || vinDuplicateError)">
+                                    @(isSaving ? "Saving..." : "Save Changes")
+                                </button>
+                            </div>
+                        </EditForm>
+                    }
+                    else
+                    {
+                        <div class="vehicle-details">
+                            <div class="detail-row">
+                                <span class="detail-label">Year:</span>
+                                <span class="detail-value">@(currentVehicle.Year?.ToString() ?? "-")</span>
+                            </div>
+                            <div class="detail-row">
+                                <span class="detail-label">Make:</span>
+                                <span class="detail-value">@(currentVehicle.Make ?? "-")</span>
+                            </div>
+                            <div class="detail-row">
+                                <span class="detail-label">Model:</span>
+                                <span class="detail-value">@(currentVehicle.Model ?? "-")</span>
+                            </div>
+                            <div class="detail-row">
+                                <span class="detail-label">Trim:</span>
+                                <span class="detail-value">@(currentVehicle.Trim ?? "-")</span>
+                            </div>
+                            <div class="detail-row">
+                                <span class="detail-label">VIN:</span>
+                                <span class="detail-value">@(currentVehicle.Vin ?? "-")</span>
+                            </div>
+                            <div class="detail-row">
+                                <span class="detail-label">License Plate:</span>
+                                <span class="detail-value">@(currentVehicle.Plate ?? "-")</span>
+                            </div>
+                            <div class="detail-row">
+                                <span class="detail-label">Starting Mileage:</span>
+                                <span class="detail-value">@(startingMileage?.ToString("N0") ?? "-")</span>
+                            </div>
+                        @if (currentVehicle.VinData != null)
+                        {
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.BodyType))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Body Type:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.BodyType</span>
+                                </div>
+                            }
+                            @if (currentVehicle.VinData.EngineSize.HasValue)
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Engine Size:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.EngineSize.Value.ToString("0.#") L</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.EngineCylinders))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Engine Cylinders:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.EngineCylinders</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.EngineConfiguration))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Engine Configuration:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.EngineConfiguration</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.DriveType))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Drive Type:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.DriveType</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.Transmission))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Transmission:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.Transmission</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.FuelType))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Fuel Type:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.FuelType</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.ManufacturerName))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Manufacturer:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.ManufacturerName</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.Series))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Series:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.Series</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.VehicleType))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Vehicle Type:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.VehicleType</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.Doors))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Doors:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.Doors</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.PlantCountry))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Plant Country:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.PlantCountry</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.GVWR))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">GVWR:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.GVWR</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.BedType))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Bed Type:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.BedType</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.CabType))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Cab Type:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.CabType</span>
+                                </div>
+                            }
+                            @if (!string.IsNullOrEmpty(currentVehicle.VinData.EngineModel))
+                            {
+                                <div class="detail-row">
+                                    <span class="detail-label">Engine Model:</span>
+                                    <span class="detail-value">@currentVehicle.VinData.EngineModel</span>
+                                </div>
+                            }
+                        }
+                    </div>
+                    
+                    <div class="vehicle-actions">
+                        <button class="btn btn-primary" @onclick="ViewHistory">View History</button>
+                    </div>
+                    
+                    <div class="vehicle-notes-section">
+                        <label class="notes-label">Vehicle Notes</label>
+                        <div class="notes-display">@(string.IsNullOrWhiteSpace(vehicleNotes) ? "No notes" : vehicleNotes)</div>
+                    </div>
+                    }
+                }
+            </div>
+        </div>
+    </div>
+}
+
+<style>
+    .modal-overlay {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        background: rgba(0, 0, 0, 0.5);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        z-index: 1000;
+    }
+
+    .modal-content {
+        background: white;
+        border-radius: 8px;
+        width: 90%;
+        max-width: 600px;
+        max-height: 90vh;
+        overflow-y: auto;
+        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
+    }
+
+    .modal-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 20px 24px;
+        border-bottom: 1px solid #e5e7eb;
+    }
+
+    .modal-header h2 {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 600;
+        color: #111926;
+    }
+
+    .header-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+
+    .btn-sm {
+        padding: 6px 12px;
+        font-size: 11px;
+    }
+
+    .modal-close {
+        background: none;
+        border: none;
+        font-size: 28px;
+        color: #64748b;
+        cursor: pointer;
+        padding: 0;
+        width: 32px;
+        height: 32px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 4px;
+        transition: background 0.2s;
+    }
+
+    .modal-close:hover {
+        background: #f1f5f9;
+    }
+
+    .modal-body {
+        padding: 24px;
+    }
+
+    .vehicle-details {
+        margin-bottom: 24px;
+    }
+
+    .detail-row {
+        display: flex;
+        margin-bottom: 16px;
+        gap: 16px;
+    }
+
+    .detail-label {
+        font-weight: 600;
+        color: #64748b;
+        min-width: 120px;
+        font-size: 14px;
+    }
+
+    .detail-value {
+        color: #111926;
+        font-size: 14px;
+        flex: 1;
+    }
+
+    .vehicle-actions {
+        margin-bottom: 24px;
+        padding-top: 24px;
+        border-top: 1px solid #e5e7eb;
+    }
+
+    .btn {
+        padding: 8.5px 17px;
+        border-radius: 6px;
+        font-size: 11.9px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: all 0.2s;
+        border: none;
+    }
+
+    .btn-primary {
+        background-color: #2970FE;
+        color: white;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+        background-color: #1450DC;
+    }
+
+    .btn-secondary {
+        background-color: #f1f5f9;
+        color: #0f172a;
+    }
+
+    .btn-secondary:hover {
+        background-color: #e5e7eb;
+    }
+
+    .vehicle-notes-section {
+        padding-top: 24px;
+        border-top: 1px solid #e5e7eb;
+    }
+
+    .notes-label {
+        display: block;
+        font-weight: 600;
+        color: #111926;
+        margin-bottom: 8px;
+        font-size: 14px;
+    }
+
+    .notes-textarea {
+        width: 100%;
+        min-height: 100px;
+        padding: 10px 12px;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        font-size: 14px;
+        font-family: inherit;
+        resize: vertical;
+        background: white;
+    }
+
+    .notes-textarea:focus {
+        outline: none;
+        border-color: #2970FE;
+        box-shadow: 0 0 0 3px rgba(41, 112, 254, 0.1);
+    }
+
+    .notes-display {
+        padding: 10px 12px;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        font-size: 14px;
+        min-height: 100px;
+        background: #f8f9fa;
+        color: #64748b;
+        white-space: pre-wrap;
+    }
+
+    .form-control {
+        width: 100%;
+        padding: 8px 12px;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        font-size: 14px;
+        font-family: inherit;
+    }
+
+    .form-control:focus {
+        outline: none;
+        border-color: #2970FE;
+        box-shadow: 0 0 0 3px rgba(41, 112, 254, 0.1);
+    }
+
+    .modal-footer {
+        display: flex;
+        justify-content: flex-end;
+        gap: 12px;
+        padding: 20px 24px;
+        border-top: 1px solid #e5e7eb;
+        margin-top: 24px;
+    }
+
+    .required {
+        color: #dc2626;
+    }
+
+    .vin-error {
+        color: #dc2626;
+        font-weight: 500;
+        font-size: 12px;
+        margin-top: 4px;
+        display: block;
+    }
+
+    .invalid-vin {
+        border-color: #dc2626 !important;
+        box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.1) !important;
+    }
+
+    .validation-message {
+        color: #dc2626;
+        font-size: 12px;
+        margin-top: 4px;
+        display: block;
+    }
+</style>
+
+@code {
+    [Parameter] public bool IsVisible { get; set; }
+    [Parameter] public EventCallback<bool> IsVisibleChanged { get; set; }
+    [Parameter] public Vehicle? Vehicle { get; set; }
+    [Parameter] public EventCallback OnViewHistory { get; set; }
+    [Parameter] public EventCallback<Vehicle> OnVehicleUpdated { get; set; }
+
+    [Inject] private VinDecoderService VinDecoderService { get; set; } = null!;
+
+    private string vehicleNotes = string.Empty;
+    private bool isEditMode = false;
+    private Vehicle editVehicle = new();
+    private bool isSaving = false;
+    private bool vinValidationError = false;
+    private bool vinDuplicateError = false;
+    private Vehicle? currentVehicle;
+    private int? startingMileage;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (IsVisible && Vehicle != null && Vehicle.Id > 0)
+        {
+            // Always load vehicle with VinData to ensure we have the latest data
+            var vehicleWithData = await VehicleService.GetByIdAsync(Vehicle.Id);
+            if (vehicleWithData != null)
+            {
+                currentVehicle = vehicleWithData;
+                
+                // If vehicle has VIN but no VinData, trigger decode by updating the vehicle
+                if (!string.IsNullOrWhiteSpace(currentVehicle.Vin) && 
+                    currentVehicle.Vin.Length == 17 && 
+                    currentVehicle.VinData == null)
+                {
+                    // Update the vehicle to trigger VIN decoding
+                    await VehicleService.UpdateAsync(currentVehicle);
+                    // Reload to get the decoded data
+                    var updatedVehicle = await VehicleService.GetByIdAsync(currentVehicle.Id);
+                    if (updatedVehicle != null)
+                    {
+                        currentVehicle = updatedVehicle;
+                    }
+                }
+            }
+            else
+            {
+                currentVehicle = Vehicle;
+            }
+            
+            // Load starting mileage from first repair order
+            if (currentVehicle != null)
+            {
+                var repairOrders = await RepairOrderService.GetByCustomerIdAsync(currentVehicle.CustomerId);
+                var firstRo = repairOrders
+                    .Where(ro => ro.VehicleId == currentVehicle.Id)
+                    .OrderBy(ro => ro.OpenedAt)
+                    .FirstOrDefault();
+                startingMileage = firstRo?.MileageIn;
+            }
+            
+            if (!isEditMode && currentVehicle != null)
+            {
+                editVehicle = new Vehicle
+                {
+                    Id = currentVehicle.Id,
+                    Vin = currentVehicle.Vin,
+                    Year = currentVehicle.Year,
+                    Make = currentVehicle.Make,
+                    Model = currentVehicle.Model,
+                    Trim = currentVehicle.Trim,
+                    Plate = currentVehicle.Plate,
+                    Mileage = currentVehicle.Mileage,
+                    CustomerId = currentVehicle.CustomerId
+                };
+                vehicleNotes = string.Empty; // TODO: Load from database
+            }
+            
+            StateHasChanged();
+        }
+        else if (!IsVisible)
+        {
+            isEditMode = false;
+            currentVehicle = null;
+            startingMileage = null;
+        }
+    }
+
+    private void CloseModal()
+    {
+        IsVisibleChanged.InvokeAsync(false);
+    }
+
+    private async Task ViewHistory()
+    {
+        if (currentVehicle != null)
+        {
+            await OnViewHistory.InvokeAsync();
+        }
+    }
+
+    private async Task ValidateVinAsync()
+    {
+        vinDuplicateError = false;
+        
+        if (string.IsNullOrWhiteSpace(editVehicle.Vin))
+        {
+            vinValidationError = false;
+            return;
+        }
+        
+        var normalizedVin = editVehicle.Vin.ToUpper().Replace(" ", "").Replace("-", "");
+        if (normalizedVin.Length != 17)
+        {
+            vinValidationError = true;
+            StateHasChanged();
+            return;
+        }
+        
+        vinValidationError = !VinDecoderService.ValidateVinChecksum(normalizedVin);
+        
+        if (!vinValidationError && currentVehicle != null)
+        {
+            vinDuplicateError = await VehicleService.VinExistsAsync(normalizedVin, currentVehicle.Id);
+        }
+        
+        StateHasChanged();
+    }
+
+    private void EnableEditMode()
+    {
+        isEditMode = true;
+        vinValidationError = false;
+        vinDuplicateError = false;
+        if (currentVehicle != null)
+        {
+            editVehicle = new Vehicle
+            {
+                Id = currentVehicle.Id,
+                Vin = currentVehicle.Vin,
+                Plate = currentVehicle.Plate,
+                CustomerId = currentVehicle.CustomerId
+            };
+            _ = ValidateVinAsync();
+        }
+    }
+
+    private void CancelEdit()
+    {
+        isEditMode = false;
+        vinValidationError = false;
+        vinDuplicateError = false;
+        if (currentVehicle != null)
+        {
+            editVehicle = new Vehicle
+            {
+                Id = currentVehicle.Id,
+                Vin = currentVehicle.Vin,
+                Plate = currentVehicle.Plate,
+                CustomerId = currentVehicle.CustomerId
+            };
+        }
+    }
+
+    private async Task HandleSave()
+    {
+        if (editVehicle == null || currentVehicle == null)
+        {
+            return;
+        }
+
+        await ValidateVinAsync();
+        if (vinValidationError || vinDuplicateError)
+        {
+            return;
+        }
+
+        isSaving = true;
+        try
+        {
+            var vinChanged = currentVehicle.Vin != editVehicle.Vin;
+            
+            currentVehicle.Vin = editVehicle.Vin?.ToUpper().Replace(" ", "").Replace("-", "") ?? currentVehicle.Vin;
+            currentVehicle.Plate = editVehicle.Plate;
+            
+            await VehicleService.UpdateAsync(currentVehicle);
+            
+            // Reload vehicle to get updated VIN data
+            var updatedVehicle = await VehicleService.GetByIdAsync(currentVehicle.Id);
+            if (updatedVehicle != null)
+            {
+                currentVehicle = updatedVehicle;
+            }
+            
+            // TODO: Save vehicle notes to database
+            
+            await OnVehicleUpdated.InvokeAsync(currentVehicle);
+            isEditMode = false;
+            vinValidationError = false;
+            vinDuplicateError = false;
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error saving vehicle: {ex.Message}");
+            // TODO: Show error message to user
+        }
+        finally
+        {
+            isSaving = false;
+        }
+    }
+}
+

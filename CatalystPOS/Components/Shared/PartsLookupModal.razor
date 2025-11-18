@@ -1,0 +1,560 @@
+@using CatalystPOS.Data
+@using CatalystPOS.Services
+@using CatalystPOS.Models
+@using System.Text.Json
+@using Microsoft.EntityFrameworkCore
+@inject InventoryService InventoryService
+@inject VendorPartsService VendorPartsService
+@inject PricingService PricingService
+@inject AppDbContext _db
+
+@if (IsVisible && RepairOrder != null && Job != null)
+{
+    <div class="modal-overlay modal-visible" @onclick="CloseModal">
+        <div class="modal-content parts-lookup-modal-content" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <h2>Add Parts - @GetVehicleInfo()</h2>
+                <button class="modal-close" @onclick="CloseModal">×</button>
+            </div>
+            
+            <div class="modal-body">
+                @if (loading)
+                {
+                    <div class="loading">Loading parts...</div>
+                }
+                else
+                {
+                    <div class="parts-lookup-actions">
+                        <button class="btn btn-secondary" @onclick="AddManualPart">
+                            + Add Manual Part
+                        </button>
+                    </div>
+
+                    @if (inventoryParts.Any())
+                    {
+                        <div class="parts-section">
+                            <h3 class="section-title">Inventory Parts</h3>
+                            <div class="parts-table-container">
+                                <table class="parts-lookup-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Part Number</th>
+                                            <th>Brand</th>
+                                            <th>Description</th>
+                                            <th>Stock</th>
+                                            <th>Cost</th>
+                                            <th>Retail</th>
+                                            <th>GP%</th>
+                                            <th>Action</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var part in inventoryParts)
+                                        {
+                                            var retail = part.RetailPrice > 0 ? part.RetailPrice : CalculateRetailFromCost(part.Cost);
+                                            var gp = retail > 0 && part.Cost > 0 ? ((retail - part.Cost) / retail) * 100 : 0;
+                                            
+                                            <tr>
+                                                <td>@part.PartNumber</td>
+                                                <td>@part.Brand</td>
+                                                <td>@part.Description</td>
+                                                <td>
+                                                    <span class="stock-badge @(part.QuantityOnHand > 0 ? "in-stock" : "out-of-stock")">
+                                                        @part.QuantityOnHand
+                                                    </span>
+                                                </td>
+                                                <td>$@part.Cost.ToString("F2")</td>
+                                                <td>$@retail.ToString("F2")</td>
+                                                <td>@gp.ToString("F2")%</td>
+                                                <td>
+                                                    <button class="btn btn-primary btn-sm" @onclick="() => SelectInventoryPart(part)">
+                                                        Select
+                                                    </button>
+                                                </td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    }
+
+                    @if (vendorParts.Any())
+                    {
+                        <div class="parts-section">
+                            <h3 class="section-title">Vendor Parts</h3>
+                            @foreach (var vendorGroup in vendorParts.GroupBy(p => p.VendorName))
+                            {
+                                <div class="vendor-group">
+                                    <h4 class="vendor-name">@vendorGroup.Key</h4>
+                                    <div class="parts-table-container">
+                                        <table class="parts-lookup-table">
+                                            <thead>
+                                                <tr>
+                                                    <th>Part Number</th>
+                                                    <th>Brand</th>
+                                                    <th>Description</th>
+                                                    <th>Availability</th>
+                                                    <th>Cost</th>
+                                                    <th>Est. Delivery</th>
+                                                    <th>Action</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                @foreach (var part in vendorGroup)
+                                                {
+                                                    <tr>
+                                                        <td>@part.PartNumber</td>
+                                                        <td>@part.Brand</td>
+                                                        <td>@part.Description</td>
+                                                        <td>
+                                                            <span class="availability-badge @(part.Availability.ToString().ToLower())">
+                                                                @part.Availability.ToString()
+                                                            </span>
+                                                        </td>
+                                                        <td>$@part.Cost.ToString("F2")</td>
+                                                        <td>@part.EstimatedDeliveryDays day(s)</td>
+                                                        <td>
+                                                            <button class="btn btn-primary btn-sm" @onclick="() => SelectVendorPart(part)">
+                                                                Select
+                                                            </button>
+                                                        </td>
+                                                    </tr>
+                                                }
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    }
+
+                    @if (!inventoryParts.Any() && !vendorParts.Any())
+                    {
+                        <div class="empty-state">
+                            <p>No parts found for this vehicle.</p>
+                        </div>
+                    }
+                }
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsVisible { get; set; }
+    [Parameter] public EventCallback<bool> IsVisibleChanged { get; set; }
+    [Parameter] public RepairOrder? RepairOrder { get; set; }
+    [Parameter] public Job? Job { get; set; }
+    [Parameter] public EventCallback<RepairOrderItem> OnPartSelected { get; set; }
+
+    private bool loading = true;
+    private List<InventoryPartDisplay> inventoryParts = new();
+    private List<VendorPart> vendorParts = new();
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (IsVisible && RepairOrder?.Vehicle != null)
+        {
+            await LoadPartsAsync();
+        }
+    }
+
+    private async Task LoadPartsAsync()
+    {
+        if (RepairOrder?.Vehicle == null || RepairOrder.Id == 0)
+        {
+            loading = false;
+            return;
+        }
+
+        loading = true;
+        StateHasChanged();
+
+        try
+        {
+            var vehicle = RepairOrder.Vehicle;
+            var engine = vehicle.VinData?.EngineSize?.ToString("0.#") + "L";
+
+            if (!vehicle.Year.HasValue || string.IsNullOrEmpty(vehicle.Make) || string.IsNullOrEmpty(vehicle.Model))
+            {
+                loading = false;
+                return;
+            }
+
+            // Load inventory parts (excluding those already on RO)
+            var parts = await InventoryService.GetPartsByVehicleExcludingRoAsync(
+                vehicle.Year.Value,
+                vehicle.Make,
+                vehicle.Model,
+                engine,
+                RepairOrder.Id
+            );
+
+            inventoryParts = parts.Select(p => new InventoryPartDisplay
+            {
+                Id = p.Id,
+                PartNumber = p.PartNumber,
+                Brand = p.Brand,
+                Description = p.Description,
+                Cost = p.Cost,
+                RetailPrice = p.RetailPrice,
+                QuantityOnHand = p.QuantityOnHand
+            }).ToList();
+
+            // Load vendor parts (mock data)
+            vendorParts = await VendorPartsService.GetVendorPartsByVehicleAsync(
+                vehicle.Year.Value,
+                vehicle.Make,
+                vehicle.Model,
+                engine
+            );
+        }
+        catch (Exception ex)
+        {
+            // Silently fail - user can still add manual parts
+            Console.WriteLine($"Error loading parts: {ex.Message}");
+        }
+        finally
+        {
+            loading = false;
+            StateHasChanged();
+        }
+    }
+
+    private decimal CalculateRetailFromCost(decimal cost)
+    {
+        // This will be calculated properly when the part is selected
+        // For display purposes, use a simple multiplier
+        return cost * 1.5m;
+    }
+
+    private async Task SelectInventoryPart(InventoryPartDisplay part)
+    {
+        var retail = part.RetailPrice > 0 ? part.RetailPrice : await CalculateRetailFromCostAsync(part.Cost);
+        
+        var item = new RepairOrderItem
+        {
+            RepairOrderId = RepairOrder!.Id,
+            JobId = Job!.Id,
+            PartId = part.Id,
+            Type = RepairOrderItemType.Part,
+            Code = part.PartNumber,
+            Brand = part.Brand,
+            Description = part.Description,
+            Qty = 1,
+            Cost = part.Cost,
+            UnitPrice = retail,
+            Status = RepairOrderItemStatus.Pending
+        };
+
+        await OnPartSelected.InvokeAsync(item);
+        await CloseModal();
+    }
+
+    private async Task SelectVendorPart(VendorPart part)
+    {
+        var retail = await CalculateRetailFromCostAsync(part.Cost);
+        
+        var item = new RepairOrderItem
+        {
+            RepairOrderId = RepairOrder!.Id,
+            JobId = Job!.Id,
+            Type = RepairOrderItemType.Part,
+            Code = part.PartNumber,
+            Brand = part.Brand,
+            Description = part.Description,
+            Qty = 1,
+            Cost = part.Cost,
+            UnitPrice = retail,
+            Status = RepairOrderItemStatus.Pending
+        };
+
+        await OnPartSelected.InvokeAsync(item);
+        await CloseModal();
+    }
+
+    private async Task AddManualPart()
+    {
+        var item = new RepairOrderItem
+        {
+            RepairOrderId = RepairOrder!.Id,
+            JobId = Job!.Id,
+            Type = RepairOrderItemType.Part,
+            Description = string.Empty,
+            Qty = 1,
+            UnitPrice = 0,
+            Status = RepairOrderItemStatus.Pending
+        };
+
+        await OnPartSelected.InvokeAsync(item);
+        await CloseModal();
+    }
+
+    private async Task<decimal> CalculateRetailFromCostAsync(decimal cost)
+    {
+        return await PricingService.CalculateRetailFromCostAsync(cost);
+    }
+
+    private string GetVehicleInfo()
+    {
+        if (RepairOrder?.Vehicle == null) return "";
+        var v = RepairOrder.Vehicle;
+        return $"{v.Year} {v.Make} {v.Model}";
+    }
+
+    private async Task CloseModal()
+    {
+        IsVisible = false;
+        await IsVisibleChanged.InvokeAsync(false);
+    }
+
+    private class InventoryPartDisplay
+    {
+        public long Id { get; set; }
+        public string PartNumber { get; set; } = string.Empty;
+        public string Brand { get; set; } = string.Empty;
+        public string Description { get; set; } = string.Empty;
+        public decimal Cost { get; set; }
+        public decimal RetailPrice { get; set; }
+        public decimal QuantityOnHand { get; set; }
+    }
+
+}
+
+<style>
+.parts-lookup-modal-content {
+    max-width: 95vw !important;
+    width: 95vw !important;
+    max-height: 90vh;
+    height: 90vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.modal-body {
+    padding: 24px;
+    flex: 1;
+    overflow-y: auto;
+    overflow-x: hidden;
+    min-height: 0;
+}
+
+.parts-lookup-actions {
+    margin-bottom: 20px;
+    display: flex;
+    justify-content: flex-end;
+}
+
+.parts-section {
+    margin-bottom: 32px;
+}
+
+.section-title {
+    font-size: 18px;
+    font-weight: 600;
+    color: #0f172a;
+    margin-bottom: 16px;
+    font-family: 'Inter', sans-serif;
+}
+
+.vendor-group {
+    margin-bottom: 24px;
+}
+
+.vendor-name {
+    font-size: 16px;
+    font-weight: 600;
+    color: #475569;
+    margin-bottom: 12px;
+    font-family: 'Inter', sans-serif;
+}
+
+.parts-table-container {
+    overflow-x: auto;
+    overflow-y: visible;
+    border: 1px solid #e5e7eb;
+    border-radius: 6px;
+}
+
+.parts-lookup-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: 'Inter', sans-serif;
+}
+
+.parts-lookup-table thead {
+    background: #f9fafb;
+    border-bottom: 2px solid #e5e7eb;
+}
+
+.parts-lookup-table th {
+    padding: 12px;
+    text-align: left;
+    font-size: 13px;
+    font-weight: 600;
+    color: #0f172a;
+    white-space: nowrap;
+}
+
+.parts-lookup-table td {
+    padding: 12px;
+    font-size: 14px;
+    color: #334155;
+    border-bottom: 1px solid #f1f5f9;
+}
+
+.parts-lookup-table tbody tr:hover {
+    background: #f9fafb;
+}
+
+.stock-badge {
+    display: inline-block;
+    padding: 4px 8px;
+    border-radius: 4px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.stock-badge.in-stock {
+    background: #d1fae5;
+    color: #065f46;
+}
+
+.stock-badge.out-of-stock {
+    background: #fee2e2;
+    color: #991b1b;
+}
+
+.availability-badge {
+    display: inline-block;
+    padding: 4px 8px;
+    border-radius: 4px;
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: capitalize;
+}
+
+.availability-badge.instock {
+    background: #d1fae5;
+    color: #065f46;
+}
+
+.availability-badge.limitedstock {
+    background: #fef3c7;
+    color: #92400e;
+}
+
+.availability-badge.specialorder {
+    background: #e0e7ff;
+    color: #3730a3;
+}
+
+.loading, .empty-state {
+    text-align: center;
+    padding: 48px;
+    color: #64748b;
+    font-size: 14px;
+}
+
+.modal-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(0, 0, 0, 0.5);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 10000;
+}
+
+.modal-overlay.modal-visible {
+    display: flex;
+}
+
+.modal-content {
+    background: white;
+    border-radius: 8px;
+    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
+    max-width: 600px;
+    width: 90%;
+    max-height: 90vh;
+    overflow-y: auto;
+}
+
+.modal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 20px 24px;
+    border-bottom: 1px solid #e5e7eb;
+    flex-shrink: 0;
+}
+
+.modal-header h2 {
+    font-size: 20px;
+    font-weight: 600;
+    color: #0f172a;
+    margin: 0;
+    font-family: 'Inter', sans-serif;
+}
+
+.modal-close {
+    background: none;
+    border: none;
+    font-size: 24px;
+    color: #64748b;
+    cursor: pointer;
+    padding: 0;
+    width: 32px;
+    height: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+    transition: all 0.2s;
+}
+
+.modal-close:hover {
+    background: #f1f5f9;
+    color: #0f172a;
+}
+
+.btn {
+    padding: 10px 20px;
+    border-radius: 6px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s;
+    font-family: 'Inter', sans-serif;
+    border: none;
+}
+
+.btn-primary {
+    background-color: #2970FE;
+    color: white;
+}
+
+.btn-primary:hover:not(:disabled) {
+    background-color: #1450DC;
+}
+
+.btn-secondary {
+    background-color: #f1f5f9;
+    color: #0f172a;
+}
+
+.btn-secondary:hover {
+    background-color: #e5e7eb;
+}
+
+.btn-sm {
+    padding: 6px 12px;
+    font-size: 13px;
+}
+</style>
+

@@ -1,0 +1,442 @@
+@page "/ro-board"
+@rendermode InteractiveServer
+@using CatalystPOS.Data
+@using CatalystPOS.Services
+@using CatalystPOS.Components.Shared
+@inject RepairOrderService RepairOrderService
+@inject IJSRuntime JSRuntime
+
+<PageTitle>Repair Orders</PageTitle>
+
+<div class="ro-board-header">
+    <h1>Repair Orders</h1>
+    <div class="view-toggle">
+        <button class="view-icon @(currentView == ViewType.List ? "active" : "")" 
+                @onclick="() => SetView(ViewType.List)" 
+                title="List View">
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <rect x="3" y="4" width="14" height="2" rx="1" fill="currentColor"/>
+                <rect x="3" y="9" width="14" height="2" rx="1" fill="currentColor"/>
+                <rect x="3" y="14" width="14" height="2" rx="1" fill="currentColor"/>
+            </svg>
+        </button>
+        <button class="view-icon @(currentView == ViewType.Board ? "active" : "")" 
+                @onclick="() => SetView(ViewType.Board)" 
+                title="Board View">
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <rect x="3" y="3" width="6" height="6" rx="1" fill="currentColor"/>
+                <rect x="11" y="3" width="6" height="6" rx="1" fill="currentColor"/>
+                <rect x="3" y="11" width="6" height="6" rx="1" fill="currentColor"/>
+                <rect x="11" y="11" width="6" height="6" rx="1" fill="currentColor"/>
+            </svg>
+        </button>
+    </div>
+</div>
+
+<div class="mb-3">
+    <div class="row">
+        <div class="col-md-6">
+            <input type="text" class="form-control" placeholder="Search..." @bind="searchText" @bind:event="oninput" />
+        </div>
+    </div>
+</div>
+
+@if (currentView == ViewType.Board)
+{
+    <div class="row g-3">
+        <div class="col-md-2">
+            <h5>New</h5>
+            <div class="swimlane @(dragOverColumn == "New" ? "drag-over" : "")"
+                 @ondragover:preventDefault="true"
+                 @ondragover="HandleDragOver"
+                 @ondragleave="HandleDragLeave"
+                 @ondrop:preventDefault="true"
+                 @ondrop="@(() => HandleDrop(RepairOrderStatus.New))"
+                 data-column-status="New">
+                @foreach (var ro in GetFilteredRos(RepairOrderStatus.New))
+                {
+                    <RoCard RepairOrder="ro" OnDragStart="HandleCardDragStart" />
+                }
+            </div>
+        </div>
+        <div class="col-md-2">
+            <h5>Needs Approval</h5>
+            <div class="swimlane @(dragOverColumn == "Estimates" ? "drag-over" : "")"
+                 @ondragover:preventDefault="true"
+                 @ondragover="HandleDragOver"
+                 @ondragleave="HandleDragLeave"
+                 @ondrop:preventDefault="true"
+                 @ondrop="@(() => HandleDrop(RepairOrderStatus.Estimates))"
+                 data-column-status="Estimates">
+                @foreach (var ro in GetFilteredRos(RepairOrderStatus.Estimates))
+                {
+                    <RoCard RepairOrder="ro" OnDragStart="HandleCardDragStart" />
+                }
+            </div>
+        </div>
+        <div class="col-md-2">
+            <h5>Approved</h5>
+            <div class="swimlane @(dragOverColumn == "Approved" ? "drag-over" : "")"
+                 @ondragover:preventDefault="true"
+                 @ondragover="HandleDragOver"
+                 @ondragleave="HandleDragLeave"
+                 @ondrop:preventDefault="true"
+                 @ondrop="@(() => HandleDrop(RepairOrderStatus.Approved))"
+                 data-column-status="Approved">
+                @foreach (var ro in GetFilteredRos(RepairOrderStatus.Approved))
+                {
+                    <RoCard RepairOrder="ro" OnDragStart="HandleCardDragStart" />
+                }
+            </div>
+        </div>
+        <div class="col-md-2">
+            <h5>In Progress</h5>
+            <div class="swimlane @(dragOverColumn == "InProgress" ? "drag-over" : "")"
+                 @ondragover:preventDefault="true"
+                 @ondragover="HandleDragOver"
+                 @ondragleave="HandleDragLeave"
+                 @ondrop:preventDefault="true"
+                 @ondrop="@(() => HandleDrop(RepairOrderStatus.InProgress))"
+                 data-column-status="InProgress">
+                @foreach (var ro in GetFilteredRos(RepairOrderStatus.InProgress))
+                {
+                    <RoCard RepairOrder="ro" OnDragStart="HandleCardDragStart" />
+                }
+            </div>
+        </div>
+        <div class="col-md-2">
+            <h5>Completed</h5>
+            <div class="swimlane @(dragOverColumn == "Done" ? "drag-over" : "")"
+                 @ondragover:preventDefault="true"
+                 @ondragover="HandleDragOver"
+                 @ondragleave="HandleDragLeave"
+                 @ondrop:preventDefault="true"
+                 @ondrop="@(() => HandleDrop(RepairOrderStatus.Done))"
+                 data-column-status="Done">
+                @foreach (var ro in GetFilteredRos(RepairOrderStatus.Done))
+                {
+                    <RoCard RepairOrder="ro" OnDragStart="HandleCardDragStart" />
+                }
+            </div>
+        </div>
+    </div>
+}
+else
+{
+    <div class="list-view">
+        <table class="table">
+            <thead>
+                <tr>
+                    <th>RO Number</th>
+                    <th>Customer</th>
+                    <th>Vehicle</th>
+                    <th>Status</th>
+                    <th>Opened</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var ro in GetFilteredRos())
+                {
+                    <tr style="cursor: pointer;" @onclick="() => NavigateToRo(ro)">
+                        <td>@ro.Number</td>
+                        <td>@(ro.Customer != null ? $"{ro.Customer.FirstName} {ro.Customer.LastName}" : "-")</td>
+                        <td>
+                            @if (ro.Vehicle != null)
+                            {
+                                @($"{ro.Vehicle.Year} {ro.Vehicle.Make} {ro.Vehicle.Model}".Trim())
+                            }
+                            else
+                            {
+                                <text>-</text>
+                            }
+                        </td>
+                        <td>
+                            <span class="status-badge status-@ro.Status.ToString().ToLower()">
+                                @ro.Status
+                            </span>
+                        </td>
+                        <td>@ro.OpenedAt.ToString("MM/dd/yyyy")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+}
+
+@code {
+    private List<RepairOrder> repairOrders = new();
+    private string searchText = string.Empty;
+    private ViewType currentView = ViewType.Board;
+    private long? draggedRoId = null;
+    private string? dragOverColumn = null;
+
+    private enum ViewType
+    {
+        List,
+        Board
+    }
+
+    [Inject] private NavigationManager Navigation { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        repairOrders = await RepairOrderService.GetRepairOrdersAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await JSRuntime.InvokeVoidAsync("eval", @"
+                if (!window.dragDropHelper) {
+                    window.dragDropHelper = {
+                        preventDefault: function(e) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            return false;
+                        },
+                        getClosestSwimlane: function(element) {
+                            while (element && !element.classList.contains('swimlane')) {
+                                element = element.parentElement;
+                            }
+                            return element;
+                        },
+                        getColumnId: function(element) {
+                            if (!element) return null;
+                            const swimlane = this.getClosestSwimlane(element);
+                            if (swimlane) {
+                                return swimlane.getAttribute('data-column-id') || swimlane.getAttribute('data-column-status');
+                            }
+                            return null;
+                        }
+                    };
+                }
+            ");
+        }
+    }
+
+    private void SetView(ViewType view)
+    {
+        currentView = view;
+        StateHasChanged();
+    }
+
+    private void NavigateToRo(RepairOrder ro)
+    {
+        Navigation.NavigateTo($"/ro/{ro.Number}");
+    }
+
+    private void HandleCardDragStart(long roId)
+    {
+        draggedRoId = roId;
+    }
+
+    private async Task HandleDragOver(DragEventArgs e)
+    {
+        try
+        {
+            var columnStatus = await JSRuntime.InvokeAsync<string>("eval", 
+                $@"(function() {{
+                    var element = document.elementFromPoint({e.ClientX}, {e.ClientY});
+                    if (!element) return null;
+                    while (element && !element.classList.contains('swimlane')) {{
+                        element = element.parentElement;
+                    }}
+                    if (element) {{
+                        return element.getAttribute('data-column-id') || element.getAttribute('data-column-status');
+                    }}
+                    return null;
+                }})()");
+            
+            if (!string.IsNullOrEmpty(columnStatus) && dragOverColumn != columnStatus)
+            {
+                dragOverColumn = columnStatus;
+                StateHasChanged();
+            }
+        }
+        catch
+        {
+            // Ignore errors
+        }
+    }
+
+    private void HandleDragLeave(DragEventArgs e)
+    {
+        dragOverColumn = null;
+        StateHasChanged();
+    }
+
+    private async Task HandleDrop(RepairOrderStatus newStatus)
+    {
+        if (draggedRoId.HasValue)
+        {
+            var ro = repairOrders.FirstOrDefault(r => r.Id == draggedRoId.Value);
+            if (ro != null && ro.Status != newStatus)
+            {
+                ro.Status = newStatus;
+                await RepairOrderService.UpdateAsync(ro);
+                await LoadRepairOrders();
+            }
+        }
+        draggedRoId = null;
+        dragOverColumn = null;
+        StateHasChanged();
+    }
+
+    private async Task LoadRepairOrders()
+    {
+        repairOrders = await RepairOrderService.GetRepairOrdersAsync();
+    }
+
+    private List<RepairOrder> GetFilteredRos(RepairOrderStatus? status = null)
+    {
+        var filtered = status.HasValue 
+            ? repairOrders.Where(r => r.Status == status.Value).ToList()
+            : repairOrders.ToList();
+
+        if (!string.IsNullOrWhiteSpace(searchText))
+        {
+            var search = searchText.ToLower();
+            filtered = filtered.Where(r =>
+                r.Number.ToLower().Contains(search) ||
+                r.Customer?.FirstName?.ToLower().Contains(search) == true ||
+                r.Customer?.LastName?.ToLower().Contains(search) == true ||
+                r.Vehicle?.Make?.ToLower().Contains(search) == true ||
+                r.Vehicle?.Model?.ToLower().Contains(search) == true
+            ).ToList();
+        }
+
+        return filtered;
+    }
+}
+
+<style>
+    .ro-board-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 24px;
+    }
+
+    .ro-board-header h1 {
+        margin: 0;
+        font-size: 28px;
+        font-weight: 600;
+        color: #0f172a;
+    }
+
+    .view-toggle {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+    }
+
+    .view-icon {
+        background: white;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        padding: 8px;
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #64748b;
+        transition: all 0.2s;
+    }
+
+    .view-icon:hover {
+        background: #f8fafc;
+        border-color: #cbd5e1;
+        color: #1e293b;
+    }
+
+    .view-icon.active {
+        background: #2970FE;
+        border-color: #2970FE;
+        color: white;
+    }
+
+    .view-icon.active:hover {
+        background: #1450DC;
+        border-color: #1450DC;
+    }
+
+    .swimlane {
+        min-height: 400px;
+        background-color: #f8f9fa;
+        padding: 10px;
+        border-radius: 4px;
+        transition: background-color 0.2s;
+    }
+
+    .swimlane.drag-over {
+        background-color: #e0f2fe;
+        border: 2px dashed #2970FE;
+    }
+
+    .ro-card {
+        cursor: grab;
+        transition: transform 0.2s, opacity 0.2s;
+    }
+
+    .ro-card:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 4px 8px rgba(0,0,0,0.1);
+    }
+
+    .ro-card:active {
+        cursor: grabbing;
+        opacity: 0.6;
+    }
+
+    .list-view {
+        background: white;
+        border-radius: 8px;
+        overflow: hidden;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+    }
+
+    .list-view .table {
+        margin: 0;
+    }
+
+    .list-view .table thead {
+        background: #f8fafc;
+    }
+
+    .list-view .table th {
+        padding: 12px;
+        font-size: 13px;
+        font-weight: 600;
+        color: #64748b;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+        border-bottom: 2px solid #e5e7eb;
+    }
+
+    .list-view .table td {
+        padding: 12px;
+        border-bottom: 1px solid #e5e7eb;
+    }
+
+    .list-view .table tbody tr:hover {
+        background: #f8fafc;
+    }
+
+    .status-badge {
+        display: inline-block;
+        padding: 4px 8px;
+        border-radius: 4px;
+        font-size: 12px;
+        font-weight: 600;
+        text-transform: uppercase;
+    }
+
+    .status-new { background: #dbeafe; color: #1e40af; }
+    .status-estimates { background: #fef3c7; color: #92400e; }
+    .status-approved { background: #dbeafe; color: #1e40af; }
+    .status-inprogress { background: #d1fae5; color: #065f46; }
+    .status-done { background: #e5e7eb; color: #374151; }
+    .status-closed { background: #f3f4f6; color: #1f2937; }
+</style>
+

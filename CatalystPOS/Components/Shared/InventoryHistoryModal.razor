@@ -1,0 +1,294 @@
+@using CatalystPOS.Data
+
+@if (IsVisible && Part != null)
+{
+    <div class="modal-overlay modal-visible" @onclick="CloseModal">
+        <div class="modal-content" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <h2>Inventory History - @Part.PartNumber</h2>
+                <button class="modal-close" @onclick="CloseModal">×</button>
+            </div>
+            
+            <div class="modal-body">
+                <div class="part-info-section">
+                    <div class="info-item">
+                        <span class="info-label">Part:</span>
+                        <span class="info-value">@Part.PartNumber - @Part.Brand</span>
+                    </div>
+                    <div class="info-item">
+                        <span class="info-label">Current Quantity:</span>
+                        <span class="info-value">@Part.QuantityOnHand.ToString("F2")</span>
+                    </div>
+                </div>
+
+                @if (Transactions != null && Transactions.Any())
+                {
+                    <div class="history-table-container">
+                        <table class="history-table">
+                            <thead>
+                                <tr>
+                                    <th>Date</th>
+                                    <th>Type</th>
+                                    <th>Quantity</th>
+                                    <th>Cost</th>
+                                    <th>Reference</th>
+                                    <th>Notes</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var trans in Transactions.OrderByDescending(t => t.Timestamp))
+                                {
+                                    <tr>
+                                        <td>@trans.Timestamp.ToString("MMM d, yyyy h:mm tt")</td>
+                                        <td>
+                                            <span class="transaction-type-badge @trans.TransactionType.ToString().ToLower()">
+                                                @trans.TransactionType
+                                            </span>
+                                        </td>
+                                        <td class="@(trans.Quantity > 0 ? "positive" : "negative")">
+                                            @(trans.Quantity > 0 ? "+" : "")@trans.Quantity.ToString("F2")
+                                        </td>
+                                        <td>$@trans.Cost.ToString("F2")</td>
+                                        <td>@(trans.ReferenceNumber ?? "-")</td>
+                                        <td>@(trans.Notes ?? "-")</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+                else
+                {
+                    <div class="empty-state">
+                        <p>No transaction history available.</p>
+                    </div>
+                }
+            </div>
+            
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" @onclick="CloseModal">Close</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsVisible { get; set; }
+    [Parameter] public EventCallback<bool> IsVisibleChanged { get; set; }
+    [Parameter] public Part? Part { get; set; }
+    [Parameter] public List<InventoryTransaction>? Transactions { get; set; }
+
+    private async Task CloseModal()
+    {
+        IsVisible = false;
+        await IsVisibleChanged.InvokeAsync(false);
+    }
+}
+
+<style>
+.modal-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(0, 0, 0, 0.5);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 10000;
+}
+
+.modal-overlay.modal-visible {
+    display: flex;
+}
+
+.modal-content {
+    background: white;
+    border-radius: 8px;
+    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
+    max-width: 900px;
+    width: 90%;
+    max-height: 90vh;
+    overflow-y: auto;
+}
+
+.modal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 20px 24px;
+    border-bottom: 1px solid #e5e7eb;
+}
+
+.modal-header h2 {
+    font-size: 20px;
+    font-weight: 600;
+    color: #0f172a;
+    margin: 0;
+    font-family: 'Inter', sans-serif;
+}
+
+.modal-close {
+    background: none;
+    border: none;
+    font-size: 24px;
+    color: #64748b;
+    cursor: pointer;
+    padding: 0;
+    width: 32px;
+    height: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+    transition: all 0.2s;
+}
+
+.modal-close:hover {
+    background: #f1f5f9;
+    color: #0f172a;
+}
+
+.modal-body {
+    padding: 24px;
+}
+
+.modal-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 12px;
+    padding: 20px 24px;
+    border-top: 1px solid #e5e7eb;
+}
+
+.part-info-section {
+    display: flex;
+    gap: 24px;
+    padding: 16px;
+    background: #f8fafc;
+    border-radius: 6px;
+    margin-bottom: 24px;
+}
+
+.info-item {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.info-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: #64748b;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.info-value {
+    font-size: 14px;
+    font-weight: 600;
+    color: #0f172a;
+}
+
+.history-table-container {
+    overflow-x: auto;
+}
+
+.history-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+}
+
+.history-table th {
+    padding: 12px 16px;
+    text-align: left;
+    background: #f8fafc;
+    border-bottom: 2px solid #e5e7eb;
+    font-weight: 600;
+    color: #64748b;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    white-space: nowrap;
+}
+
+.history-table td {
+    padding: 12px 16px;
+    border-bottom: 1px solid #f1f5f9;
+    color: #0f172a;
+}
+
+.history-table tbody tr:hover {
+    background: #f8fafc;
+}
+
+.history-table .positive {
+    color: #059669;
+    font-weight: 600;
+}
+
+.history-table .negative {
+    color: #dc2626;
+    font-weight: 600;
+}
+
+.transaction-type-badge {
+    display: inline-block;
+    padding: 4px 10px;
+    border-radius: 12px;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.transaction-type-badge.receive {
+    background: #d1fae5;
+    color: #065f46;
+}
+
+.transaction-type-badge.issue {
+    background: #fee2e2;
+    color: #991b1b;
+}
+
+.transaction-type-badge.adjust {
+    background: #dbeafe;
+    color: #1e40af;
+}
+
+.transaction-type-badge.return {
+    background: #fef3c7;
+    color: #92400e;
+}
+
+.empty-state {
+    text-align: center;
+    padding: 48px;
+    color: #64748b;
+    font-size: 14px;
+}
+
+.btn {
+    padding: 10px 20px;
+    border-radius: 6px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s;
+    font-family: 'Inter', sans-serif;
+    border: none;
+}
+
+.btn-secondary {
+    background-color: #f1f5f9;
+    color: #0f172a;
+}
+
+.btn-secondary:hover {
+    background-color: #e5e7eb;
+}
+</style>
+

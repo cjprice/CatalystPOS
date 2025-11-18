@@ -1,0 +1,214 @@
+@using CatalystPOS.Data
+@using CatalystPOS.Services
+@using System.ComponentModel.DataAnnotations
+@inject CustomerService CustomerService
+
+@if (IsVisible)
+{
+    <div class="modal-overlay modal-visible" @onclick="CloseModal">
+        <div class="modal-content" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <h2>@(Customer?.Id > 0 ? "Edit Customer" : "Add Customer")</h2>
+                <button class="modal-close" @onclick="CloseModal">×</button>
+            </div>
+            
+            <EditForm Model="@formModel" OnValidSubmit="HandleSubmit">
+                <DataAnnotationsValidator />
+                
+                <div class="modal-body">
+                    <div class="form-section">
+                        <label class="form-label">First Name <span class="required">*</span></label>
+                        <InputText class="form-control" @bind-Value="formModel.FirstName" />
+                        <ValidationMessage For="@(() => formModel.FirstName)" />
+                    </div>
+                    
+                    <div class="form-section">
+                        <label class="form-label">Last Name <span class="required">*</span></label>
+                        <InputText class="form-control" @bind-Value="formModel.LastName" />
+                        <ValidationMessage For="@(() => formModel.LastName)" />
+                    </div>
+                    
+                    <div class="form-section">
+                        <label class="form-label">Email</label>
+                        <InputText type="email" class="form-control" @bind-Value="formModel.Email" />
+                        <ValidationMessage For="@(() => formModel.Email)" />
+                    </div>
+                    
+                    <div class="form-section">
+                        <label class="form-label">Phone</label>
+                        <InputText type="tel" class="form-control" @bind-Value="formModel.Phone" />
+                        <ValidationMessage For="@(() => formModel.Phone)" />
+                    </div>
+                    
+                    <div class="form-section">
+                        <label class="form-label">Address Line 1</label>
+                        <InputText class="form-control" @bind-Value="formModel.Address1" />
+                    </div>
+                    
+                    <div class="form-section">
+                        <label class="form-label">Address Line 2</label>
+                        <InputText class="form-control" @bind-Value="formModel.Address2" />
+                    </div>
+                    
+                    <div class="form-row">
+                        <div class="form-section">
+                            <label class="form-label">City</label>
+                            <InputText class="form-control" @bind-Value="formModel.City" />
+                        </div>
+                        
+                        <div class="form-section">
+                            <label class="form-label">State</label>
+                            <InputText class="form-control" @bind-Value="formModel.State" />
+                        </div>
+                        
+                        <div class="form-section">
+                            <label class="form-label">Postal Code</label>
+                            <InputText class="form-control" @bind-Value="formModel.PostalCode" />
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" @onclick="CloseModal">Cancel</button>
+                    <button type="submit" class="btn btn-primary" disabled="@isSaving">
+                        @(isSaving ? "Saving..." : "Save")
+                    </button>
+                </div>
+            </EditForm>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsVisible { get; set; }
+    [Parameter] public EventCallback<bool> IsVisibleChanged { get; set; }
+    [Parameter] public Customer? Customer { get; set; }
+    [Parameter] public EventCallback<Customer> OnCustomerSaved { get; set; }
+
+    private CustomerFormModel formModel = new();
+    private bool isSaving = false;
+
+    protected override void OnParametersSet()
+    {
+        if (Customer != null)
+        {
+            formModel = new CustomerFormModel
+            {
+                Id = Customer.Id,
+                FirstName = Customer.FirstName,
+                LastName = Customer.LastName,
+                Email = Customer.Email ?? string.Empty,
+                Phone = Customer.Phone ?? string.Empty,
+                Address1 = Customer.Address1 ?? string.Empty,
+                Address2 = Customer.Address2 ?? string.Empty,
+                City = Customer.City ?? string.Empty,
+                State = Customer.State ?? string.Empty,
+                PostalCode = Customer.PostalCode ?? string.Empty
+            };
+        }
+        else
+        {
+            formModel = new CustomerFormModel();
+        }
+    }
+
+    private async Task HandleSubmit()
+    {
+        if (isSaving) return;
+        
+        isSaving = true;
+        try
+        {
+            Customer? customer;
+            
+            if (formModel.Id > 0)
+            {
+                customer = await CustomerService.GetByIdAsync(formModel.Id);
+                if (customer == null)
+                {
+                    return;
+                }
+                
+                // Update existing customer
+                
+                customer.FirstName = formModel.FirstName;
+                customer.LastName = formModel.LastName;
+                customer.Email = string.IsNullOrWhiteSpace(formModel.Email) ? null : formModel.Email;
+                customer.Phone = string.IsNullOrWhiteSpace(formModel.Phone) ? null : formModel.Phone;
+                customer.Address1 = string.IsNullOrWhiteSpace(formModel.Address1) ? null : formModel.Address1;
+                customer.Address2 = string.IsNullOrWhiteSpace(formModel.Address2) ? null : formModel.Address2;
+                customer.City = string.IsNullOrWhiteSpace(formModel.City) ? null : formModel.City;
+                customer.State = string.IsNullOrWhiteSpace(formModel.State) ? null : formModel.State;
+                customer.PostalCode = string.IsNullOrWhiteSpace(formModel.PostalCode) ? null : formModel.PostalCode;
+                
+                await CustomerService.UpdateAsync(customer);
+            }
+            else
+            {
+                customer = new Customer
+                {
+                    FirstName = formModel.FirstName,
+                    LastName = formModel.LastName,
+                    Email = string.IsNullOrWhiteSpace(formModel.Email) ? null : formModel.Email,
+                    Phone = string.IsNullOrWhiteSpace(formModel.Phone) ? null : formModel.Phone,
+                    Address1 = string.IsNullOrWhiteSpace(formModel.Address1) ? null : formModel.Address1,
+                    Address2 = string.IsNullOrWhiteSpace(formModel.Address2) ? null : formModel.Address2,
+                    City = string.IsNullOrWhiteSpace(formModel.City) ? null : formModel.City,
+                    State = string.IsNullOrWhiteSpace(formModel.State) ? null : formModel.State,
+                    PostalCode = string.IsNullOrWhiteSpace(formModel.PostalCode) ? null : formModel.PostalCode
+                };
+                
+                customer = await CustomerService.CreateAsync(customer);
+            }
+            
+            await OnCustomerSaved.InvokeAsync(customer);
+            await CloseModal();
+        }
+        finally
+        {
+            isSaving = false;
+        }
+    }
+
+    private async Task CloseModal()
+    {
+        IsVisible = false;
+        await IsVisibleChanged.InvokeAsync(false);
+    }
+
+    private class CustomerFormModel
+    {
+        public long Id { get; set; }
+        
+        [Required(ErrorMessage = "First name is required")]
+        [MaxLength(128)]
+        public string FirstName { get; set; } = string.Empty;
+        
+        [Required(ErrorMessage = "Last name is required")]
+        [MaxLength(128)]
+        public string LastName { get; set; } = string.Empty;
+        
+        [EmailAddress(ErrorMessage = "Invalid email address")]
+        [MaxLength(320)]
+        public string? Email { get; set; }
+        
+        [MaxLength(32)]
+        public string? Phone { get; set; }
+        
+        [MaxLength(256)]
+        public string? Address1 { get; set; }
+        
+        [MaxLength(256)]
+        public string? Address2 { get; set; }
+        
+        [MaxLength(128)]
+        public string? City { get; set; }
+        
+        [MaxLength(64)]
+        public string? State { get; set; }
+        
+        [MaxLength(32)]
+        public string? PostalCode { get; set; }
+    }
+}
+

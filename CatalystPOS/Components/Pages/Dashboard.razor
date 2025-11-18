@@ -1,0 +1,466 @@
+@page "/"
+@page "/dashboard"
+@rendermode InteractiveServer
+@using CatalystPOS.Services
+@using CatalystPOS.Utilities
+@using Microsoft.JSInterop
+@inject DashboardService DashboardService
+@inject IJSRuntime JSRuntime
+@inject SignalRConnectionService SignalRConnectionService
+@inject CurrentEmployeeService CurrentEmployeeService
+@inject NavigationManager Navigation
+@implements IAsyncDisposable
+
+<PageTitle>Catalyst</PageTitle>
+
+<div class="dashboard">
+    <div class="dashboard-header">
+        <h1>Dashboard</h1>
+    </div>
+
+    @if (metrics == null)
+    {
+        <div>Loading...</div>
+    }
+    else
+    {
+        <div class="metrics-grid">
+            <div class="metric-card">
+                <div class="metric-header">
+                    <span class="metric-label">Total Repair Orders</span>
+                    <button class="metric-remove">×</button>
+                </div>
+                <div class="metric-value">@metrics.TotalRepairOrders.ToString("N0")</div>
+                <div class="metric-change @(metrics.TotalRepairOrdersChange >= 0 ? "positive" : "negative")">
+                    <span class="change-arrow">@(metrics.TotalRepairOrdersChange >= 0 ? "↑" : "↓")</span>
+                    <span class="change-percent">@Math.Abs(metrics.TotalRepairOrdersChange).ToString("F1")%</span>
+                </div>
+            </div>
+
+            <div class="metric-card">
+                <div class="metric-header">
+                    <span class="metric-label">Total Revenue</span>
+                    <button class="metric-remove">×</button>
+                </div>
+                <div class="metric-value">@FormatCurrency(metrics.TotalRevenue)</div>
+                <div class="metric-change @(metrics.TotalRevenueChange >= 0 ? "positive" : "negative")">
+                    <span class="change-arrow">@(metrics.TotalRevenueChange >= 0 ? "↑" : "↓")</span>
+                    <span class="change-percent">@Math.Abs(metrics.TotalRevenueChange).ToString("F1")%</span>
+                </div>
+            </div>
+
+            <div class="metric-card">
+                <div class="metric-header">
+                    <span class="metric-label">Avg. RO Value</span>
+                    <button class="metric-remove">×</button>
+                </div>
+                <div class="metric-value">@FormatCurrency(metrics.AvgRoValue)</div>
+                <div class="metric-change @(metrics.AvgRoValueChange >= 0 ? "positive" : "negative")">
+                    <span class="change-arrow">@(metrics.AvgRoValueChange >= 0 ? "↑" : "↓")</span>
+                    <span class="change-percent">@Math.Abs(metrics.AvgRoValueChange).ToString("F1")%</span>
+                </div>
+            </div>
+
+            <div class="metric-card">
+                <div class="metric-header">
+                    <span class="metric-label">New Customers</span>
+                    <button class="metric-remove">×</button>
+                </div>
+                <div class="metric-value">@metrics.NewCustomers.ToString("N0")</div>
+                <div class="metric-change @(metrics.NewCustomersChange >= 0 ? "positive" : "negative")">
+                    <span class="change-arrow">@(metrics.NewCustomersChange >= 0 ? "↑" : "↓")</span>
+                    <span class="change-percent">@Math.Abs(metrics.NewCustomersChange).ToString("F1")%</span>
+                </div>
+            </div>
+
+            <div class="metric-card add-metric">
+                <div class="add-metric-content">
+                    <span class="add-icon">+</span>
+                    <span class="add-text">Add Metric</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="chart-section">
+            <div class="chart-tabs">
+                <button class="chart-tab @(activeChartTab == ChartTab.Revenue ? "active" : "")" @onclick="() => SwitchChartTab(ChartTab.Revenue)">
+                    <span class="tab-dot">•</span> Revenue vs. Average RO
+                </button>
+                <button class="chart-tab @(activeChartTab == ChartTab.Customers ? "active" : "")" @onclick="() => SwitchChartTab(ChartTab.Customers)">
+                    New Customers
+                </button>
+                <button class="chart-tab @(activeChartTab == ChartTab.RepairOrders ? "active" : "")" @onclick="() => SwitchChartTab(ChartTab.RepairOrders)">
+                    Repair Orders
+                </button>
+            </div>
+            <div class="chart-container">
+                <canvas id="dashboardChart"></canvas>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    private DashboardMetrics? metrics;
+    private ChartTab activeChartTab = ChartTab.Revenue;
+    private IJSObjectReference? chartModule;
+    private DotNetObjectReference<Dashboard>? dotNetRef;
+
+    private enum ChartTab
+    {
+        Revenue,
+        Customers,
+        RepairOrders
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Load metrics first (this is what the user sees)
+        metrics = await DashboardService.GetMetricsAsync();
+        
+        // Initialize SignalR connection in background (non-blocking)
+        var employeeId = CurrentEmployeeService.CurrentEmployeeId;
+        if (employeeId.HasValue && !SignalRConnectionService.IsConnected)
+        {
+            var baseUrl = Navigation.BaseUri;
+            // Fire and forget - initialize SignalR without blocking
+            _ = InitializeSignalRInBackground(employeeId.Value, baseUrl);
+        }
+    }
+
+    private async Task InitializeSignalRInBackground(long employeeId, string baseUrl)
+    {
+        try
+        {
+            await SignalRConnectionService.InitializeAsync(employeeId, baseUrl);
+        }
+        catch (Exception)
+        {
+            // Silently handle initialization errors
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Only initialize chart module on first render
+        if (firstRender && metrics != null)
+        {
+            dotNetRef = DotNetObjectReference.Create(this);
+            chartModule = await JSRuntime.InvokeAsync<IJSObjectReference>("import", "./js/chart.js");
+            // Draw chart asynchronously without blocking
+            _ = DrawChartAsync();
+        }
+    }
+
+    private async Task DrawChartAsync()
+    {
+        // Small delay to ensure UI is ready and cache is populated
+        await Task.Delay(50);
+        if (chartModule != null && metrics != null)
+        {
+            await DrawChart();
+            StateHasChanged();
+        }
+    }
+
+    private async Task SwitchChartTab(ChartTab tab)
+    {
+        activeChartTab = tab;
+        await DrawChart();
+        StateHasChanged();
+    }
+
+    private async Task DrawChart()
+    {
+        if (chartModule == null || metrics == null) return;
+
+        List<ChartDataPoint> data;
+        string chartType;
+        string label;
+
+        switch (activeChartTab)
+        {
+            case ChartTab.Revenue:
+                data = await DashboardService.GetRevenueChartDataAsync(30);
+                chartType = "line";
+                label = "Revenue";
+                break;
+            case ChartTab.Customers:
+                data = await DashboardService.GetCustomerChartDataAsync(30);
+                chartType = "bar";
+                label = "New Customers";
+                break;
+            case ChartTab.RepairOrders:
+                data = await DashboardService.GetRoChartDataAsync(30);
+                chartType = "bar";
+                label = "Repair Orders";
+                break;
+            default:
+                return;
+        }
+
+        var labels = data.Select(d => d.Date.ToString("MMM d")).ToArray();
+        var values = activeChartTab == ChartTab.Revenue 
+            ? data.Select(d => (double)d.Revenue).ToArray()
+            : activeChartTab == ChartTab.Customers
+            ? data.Select(d => (double)d.CustomerCount).ToArray()
+            : data.Select(d => (double)d.RoCount).ToArray();
+
+        await chartModule.InvokeVoidAsync("drawChart", "dashboardChart", chartType, label, labels, values);
+    }
+
+    private string FormatCurrency(decimal value)
+    {
+        return CurrencyFormatter.FormatCurrency(value);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (chartModule != null)
+        {
+            await chartModule.DisposeAsync();
+        }
+        dotNetRef?.Dispose();
+    }
+}
+
+<style>
+.dashboard {
+    max-width: 100%;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+}
+
+.dashboard-header {
+    margin-bottom: 32px;
+}
+
+.dashboard-header h1 {
+    font-size: 32px;
+    font-weight: 700;
+    margin: 0;
+    color: #0f172a;
+    letter-spacing: -0.8px;
+    line-height: 1.2;
+}
+
+
+.metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 24px;
+    margin-bottom: 40px;
+}
+
+.metric-card {
+    background: linear-gradient(to bottom, #ffffff, #fafbfc);
+    border-radius: 16px;
+    padding: 28px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);
+    border: 1px solid #e5e7eb;
+    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    position: relative;
+    overflow: hidden;
+}
+
+.metric-card::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3px;
+    background: linear-gradient(90deg, #2970FE, #4a8eff);
+    opacity: 0;
+    transition: opacity 0.3s;
+}
+
+.metric-card:hover {
+    box-shadow: 0 10px 15px rgba(0, 0, 0, 0.1), 0 4px 6px rgba(0, 0, 0, 0.05);
+    transform: translateY(-2px);
+    border-color: #d1d5db;
+}
+
+.metric-card:hover::before {
+    opacity: 1;
+}
+
+.metric-header {
+    margin-bottom: 16px;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+}
+
+.metric-remove {
+    background: none;
+    border: none;
+    color: #94a3b8;
+    font-size: 20px;
+    font-weight: 300;
+    cursor: pointer;
+    padding: 0;
+    width: 20px;
+    height: 20px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+    transition: all 0.2s;
+    opacity: 0.6;
+}
+
+.metric-remove:hover {
+    color: #64748b;
+    opacity: 1;
+}
+
+.metric-label {
+    font-size: 13px;
+    color: #64748b;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.metric-value {
+    font-size: 36px;
+    font-weight: 800;
+    color: #0f172a;
+    margin-bottom: 12px;
+    line-height: 1.1;
+    letter-spacing: -1px;
+}
+
+.metric-change {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 13px;
+    font-weight: 600;
+    margin-top: 4px;
+}
+
+.metric-change.positive {
+    color: #059669;
+}
+
+.metric-change.negative {
+    color: #dc2626;
+}
+
+.change-arrow {
+    font-size: 14px;
+    font-weight: 700;
+}
+
+.add-metric {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 2px dashed #cbd5e1;
+    background: linear-gradient(to bottom, #f8fafc, #f1f5f9);
+    cursor: pointer;
+    transition: all 0.3s;
+    min-height: 140px;
+}
+
+.add-metric:hover {
+    border-color: #2970FE;
+    background: linear-gradient(to bottom, #eff6ff, #dbeafe);
+    box-shadow: 0 4px 6px rgba(41, 112, 254, 0.1);
+}
+
+.add-metric-content {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    color: #94a3b8;
+}
+
+.add-icon {
+    font-size: 32px;
+    font-weight: 300;
+    color: #cbd5e1;
+    line-height: 1;
+}
+
+.add-metric:hover .add-icon {
+    color: #2970FE;
+}
+
+.add-text {
+    font-size: 14px;
+    font-weight: 500;
+    color: #94a3b8;
+}
+
+.add-metric:hover .add-text {
+    color: #2970FE;
+}
+
+.chart-section {
+    background: linear-gradient(to bottom, #ffffff, #fafbfc);
+    border-radius: 16px;
+    padding: 32px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 2px rgba(0, 0, 0, 0.06);
+    border: 1px solid #e5e7eb;
+}
+
+.chart-tabs {
+    display: flex;
+    gap: 32px;
+    margin-bottom: 28px;
+    border-bottom: 2px solid #f1f5f9;
+    padding-bottom: 16px;
+}
+
+.chart-tab {
+    background: none;
+    border: none;
+    padding: 10px 0;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 500;
+    color: #64748b;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    position: relative;
+    transition: all 0.2s;
+    padding-bottom: 10px;
+    margin-bottom: -2px;
+}
+
+.chart-tab:hover {
+    color: #334155;
+}
+
+.chart-tab.active {
+    color: #1e293b;
+    font-weight: 600;
+    border-bottom: 2px solid #4a9eff;
+    margin-bottom: -2px;
+}
+
+.tab-dot {
+    color: #2970FE;
+    font-size: 20px;
+    font-weight: 700;
+    line-height: 1;
+    margin-right: 4px;
+}
+
+.chart-container {
+    height: 320px;
+    position: relative;
+    background: #fafbfc;
+    border-radius: 8px;
+    padding: 16px;
+}
+
+#dashboardChart {
+    width: 100%;
+    height: 100%;
+}
+</style>

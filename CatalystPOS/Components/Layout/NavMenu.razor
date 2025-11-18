@@ -1,0 +1,265 @@
+﻿@inject NavigationManager Navigation
+@inject NotificationService NotificationService
+@inject CurrentEmployeeService CurrentEmployeeService
+@inject IServiceScopeFactory ServiceScopeFactory
+@inject Microsoft.JSInterop.IJSRuntime JSRuntime
+@implements IAsyncDisposable
+@using CatalystPOS.Components.Shared
+@using CatalystPOS.Services
+@using Microsoft.AspNetCore.SignalR.Client
+@rendermode InteractiveServer
+
+<div class="nav-menu">
+    <div class="nav-new-ro">
+        <button class="btn btn-primary btn-new-ro" @onclick="ShowNewRoModal">
+            <span class="icon-plus">+</span> New RO/Appointment
+        </button>
+    </div>
+    
+    <NewRepairOrderModal @bind-IsVisible="showNewRoModal" />
+
+    <nav class="nav-items">
+        <div class="nav-item-wrapper @(IsDashboardActive ? "nav-item-active" : "")">
+            <NavLink href="/dashboard" class="nav-item" Match="NavLinkMatch.Prefix">
+                <div class="nav-icon-container">
+                    <img src="/assets/black-menu-icons/chat-arrow-grow.png" class="nav-icon nav-icon-black" alt="" />
+                    <img src="/assets/white-menu-icons/chat-arrow-grow.png" class="nav-icon nav-icon-white" alt="" />
+                </div>
+                <span class="nav-text">Dashboard</span>
+            </NavLink>
+        </div>
+
+        <div class="nav-item-wrapper">
+            <NavLink href="/ro-board" class="nav-item">
+                <div class="nav-icon-container">
+                    <img src="/assets/black-menu-icons/boxes.png" class="nav-icon nav-icon-black" alt="" />
+                    <img src="/assets/white-menu-icons/boxes.png" class="nav-icon nav-icon-white" alt="" />
+                </div>
+                <span class="nav-text">Repair Orders</span>
+            </NavLink>
+        </div>
+
+        <div class="nav-item-wrapper">
+            <NavLink href="/technician-board" class="nav-item">
+                <div class="nav-icon-container">
+                    <img src="/assets/black-menu-icons/car-mechanic.png" class="nav-icon nav-icon-black" alt="" />
+                    <img src="/assets/white-menu-icons/car-mechanic.png" class="nav-icon nav-icon-white" alt="" />
+                </div>
+                <span class="nav-text">Dispatch</span>
+            </NavLink>
+        </div>
+
+        <div class="nav-item-wrapper">
+            <NavLink href="/appointment-calendar" class="nav-item">
+                <div class="nav-icon-container">
+                    <img src="/assets/black-menu-icons/calendar-clock.png" class="nav-icon nav-icon-black" alt="" />
+                    <img src="/assets/white-menu-icons/calendar-clock.png" class="nav-icon nav-icon-white" alt="" />
+                </div>
+                <span class="nav-text">Appointments</span>
+            </NavLink>
+        </div>
+
+        <div class="nav-item-wrapper">
+            <NavLink href="/inventory" class="nav-item">
+                <div class="nav-icon-container">
+                    <img src="/assets/black-menu-icons/boxes.png" class="nav-icon nav-icon-black" alt="" />
+                    <img src="/assets/white-menu-icons/boxes.png" class="nav-icon nav-icon-white" alt="" />
+                </div>
+                <span class="nav-text">Inventory</span>
+            </NavLink>
+        </div>
+
+        <div class="nav-item-wrapper">
+            <NavLink href="/orders" class="nav-item">
+                <div class="nav-icon-container">
+                    <img src="/assets/black-menu-icons/shopping-cart.png" class="nav-icon nav-icon-black" alt="" />
+                    <img src="/assets/white-menu-icons/shopping-cart.png" class="nav-icon nav-icon-white" alt="" />
+                </div>
+                <span class="nav-text">Orders</span>
+            </NavLink>
+        </div>
+
+        <div class="nav-item-wrapper">
+            <NavLink href="/customers" class="nav-item">
+                <div class="nav-icon-container">
+                    <img src="/assets/black-menu-icons/chalkboard-user.png" class="nav-icon nav-icon-black" alt="" />
+                    <img src="/assets/white-menu-icons/chalkboard-user.png" class="nav-icon nav-icon-white" alt="" />
+                </div>
+                <span class="nav-text">Customers</span>
+            </NavLink>
+        </div>
+
+        <div class="nav-item-wrapper">
+            <NavLink href="/chat" class="nav-item" @onclick="NavigateToChat">
+                <div class="nav-icon-container">
+                    <img src="/assets/black-menu-icons/messages.png" class="nav-icon nav-icon-black" alt="" />
+                    <img src="/assets/white-menu-icons/messages.png" class="nav-icon nav-icon-white" alt="" />
+                </div>
+                <span class="nav-text">Chat</span>
+                @if (chatNotificationCount > 0)
+                {
+                    <span class="notification-badge-nav">@chatNotificationCount</span>
+                }
+            </NavLink>
+        </div>
+
+    </nav>
+
+    <div class="nav-footer">
+        <div class="nav-item-wrapper">
+            <a href="/help" class="nav-help">
+                <div class="nav-icon-container">
+                    <img src="/assets/black-menu-icons/wrench-alt.png" class="nav-icon nav-icon-black" alt="" />
+                    <img src="/assets/white-menu-icons/wrench-alt.png" class="nav-icon nav-icon-white" alt="" />
+                </div>
+                <span class="nav-text">Get Help</span>
+            </a>
+        </div>
+    </div>
+</div>
+
+@code {
+    private bool IsDashboardActive => GetCurrentPath() == "/" || GetCurrentPath().StartsWith("/dashboard");
+    private bool showNewRoModal = false;
+    private int chatNotificationCount = 0;
+    private HubConnection? hubConnection;
+    
+    private string GetCurrentPath()
+    {
+        var uri = new Uri(Navigation.Uri);
+        return uri.AbsolutePath;
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        Navigation.LocationChanged += OnLocationChanged;
+        await LoadChatNotificationsAsync();
+        await InitializeSignalRAsync();
+    }
+
+    private async Task InitializeSignalRAsync()
+    {
+        try
+        {
+            var baseUrl = Navigation.BaseUri.TrimEnd('/');
+            hubConnection = new HubConnectionBuilder()
+                .WithUrl($"{baseUrl}/hubs/chat")
+                .WithAutomaticReconnect()
+                .Build();
+
+            // Register all handlers BEFORE starting the connection
+            hubConnection.On("NewNotification", async () =>
+            {
+                await InvokeAsync(async () =>
+                {
+                    // Small delay for new notifications (database might still be committing)
+                    await Task.Delay(100);
+                    await LoadChatNotificationsAsync();
+                    StateHasChanged();
+                });
+            });
+            
+            hubConnection.On<string>("NewNotificationForUser", async (targetEmployeeId) =>
+            {
+                await InvokeAsync(async () =>
+                {
+                    var currentEmployeeId = CurrentEmployeeService.CurrentEmployeeId?.ToString();
+                    if (targetEmployeeId == currentEmployeeId)
+                    {
+                        // Small delay for new notifications (database might still be committing)
+                        await Task.Delay(100);
+                        await LoadChatNotificationsAsync();
+                        StateHasChanged();
+                    }
+                });
+            });
+
+            hubConnection.On<string>("ChatNotificationUpdate", async (targetEmployeeId) =>
+            {
+                await InvokeAsync(async () =>
+                {
+                    var currentEmployeeId = CurrentEmployeeService.CurrentEmployeeId?.ToString();
+                    if (targetEmployeeId == currentEmployeeId)
+                    {
+                        // Small delay for new notifications (database might still be committing)
+                        await Task.Delay(100);
+                        await LoadChatNotificationsAsync();
+                        StateHasChanged();
+                    }
+                });
+            });
+
+            hubConnection.Reconnected += async (connectionId) =>
+            {
+                await InvokeAsync(async () =>
+                {
+                    await LoadChatNotificationsAsync();
+                    StateHasChanged();
+                });
+            };
+
+            // Start the connection AFTER registering handlers
+            await hubConnection.StartAsync();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"NavMenu SignalR error: {ex.Message}");
+        }
+    }
+
+    private async Task LoadChatNotificationsAsync()
+    {
+        try
+        {
+            var employeeId = CurrentEmployeeService.CurrentEmployeeId ?? 0;
+            if (employeeId == 0) return;
+            
+            using var scope = ServiceScopeFactory.CreateScope();
+            var notificationService = scope.ServiceProvider.GetRequiredService<NotificationService>();
+            chatNotificationCount = await notificationService.GetChatNotificationCountAsync(employeeId);
+        }
+        catch
+        {
+            // Silently fail - don't break the UI if notification loading fails
+            chatNotificationCount = 0;
+        }
+    }
+    
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e)
+    {
+        InvokeAsync(async () =>
+        {
+            // Always update UI state when location changes
+            StateHasChanged();
+            
+            // Only reload notifications if navigating to/from chat page
+            if (e.Location.Contains("/chat") || GetCurrentPath().Contains("/chat"))
+            {
+                await LoadChatNotificationsAsync();
+                StateHasChanged();
+            }
+        });
+    }
+    
+    private async Task ShowNewRoModal()
+    {
+        showNewRoModal = true;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private void NavigateToChat()
+    {
+        // Always navigate to chat, even if already on chat page, to trigger newest conversation selection
+        Navigation.NavigateTo("/chat", forceLoad: false);
+    }
+    
+    public async ValueTask DisposeAsync()
+    {
+        Navigation.LocationChanged -= OnLocationChanged;
+        if (hubConnection != null)
+        {
+            await hubConnection.DisposeAsync();
+        }
+    }
+}
+

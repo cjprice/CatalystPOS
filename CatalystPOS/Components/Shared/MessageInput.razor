@@ -1,0 +1,162 @@
+@using CatalystPOS.Data
+@using CatalystPOS.Services
+@using Microsoft.AspNetCore.SignalR.Client
+@using Microsoft.JSInterop
+@inject ChatService ChatService
+@inject NavigationManager Navigation
+@inject IJSRuntime JSRuntime
+
+<div class="message-input-container">
+    <div class="message-input-wrapper">
+        <textarea class="message-textarea" 
+                  @bind="messageText"
+                  @bind:event="oninput"
+                  @onkeydown="HandleKeyDown"
+                  @onkeydown:preventDefault="@(false)"
+                  placeholder="Type a message..."
+                  rows="1"></textarea>
+        <button class="btn-send" @onclick="SendMessage" disabled="@(string.IsNullOrWhiteSpace(messageText))">
+            Send
+        </button>
+    </div>
+</div>
+
+@code {
+    [Parameter] public long ConversationId { get; set; }
+    [Parameter] public long CurrentEmployeeId { get; set; }
+    [Parameter] public EventCallback OnMessageSent { get; set; }
+    [Parameter] public HubConnection? HubConnection { get; set; }
+
+    private string messageText = string.Empty;
+
+    private async Task SendMessage()
+    {
+        if (string.IsNullOrWhiteSpace(messageText)) 
+        {
+            Console.WriteLine("SendMessage: messageText is empty");
+            return;
+        }
+
+        var textToSend = messageText;
+        Console.WriteLine($"SendMessage: Sending '{textToSend}'");
+        
+        // Clear immediately
+        messageText = string.Empty;
+        StateHasChanged();
+
+        try
+        {
+            // Always use service to save message to database first
+            Console.WriteLine($"Saving message via ChatService. ConversationId: {ConversationId}, SenderId: {CurrentEmployeeId}");
+            var savedMessage = await ChatService.SendMessageAsync(ConversationId, CurrentEmployeeId, textToSend);
+            Console.WriteLine($"Message saved to database with ID: {savedMessage.Id}");
+            
+            // Then broadcast via SignalR if connected
+            if (HubConnection?.State == HubConnectionState.Connected)
+            {
+                Console.WriteLine($"Broadcasting message via SignalR. ConversationId: {ConversationId}, MessageId: {savedMessage.Id}");
+                await HubConnection.SendAsync("BroadcastMessage", 
+                    ConversationId.ToString(), 
+                    savedMessage.Id.ToString());
+                Console.WriteLine("Message broadcast via SignalR successfully");
+            }
+            else
+            {
+                Console.WriteLine($"SignalR not connected (State: {HubConnection?.State}), skipping broadcast");
+            }
+            
+            // Always call OnMessageSent to refresh UI
+            Console.WriteLine("Calling OnMessageSent.InvokeAsync()");
+            await OnMessageSent.InvokeAsync();
+            Console.WriteLine("OnMessageSent completed");
+        }
+        catch (Exception ex)
+        {
+            // Restore message if send failed
+            messageText = textToSend;
+            StateHasChanged();
+            
+            Console.WriteLine($"Error sending message: {ex.Message}");
+            Console.WriteLine($"Stack trace: {ex.StackTrace}");
+            // Try fallback to service if SignalR fails
+            try
+            {
+                await ChatService.SendMessageAsync(ConversationId, CurrentEmployeeId, textToSend);
+                messageText = string.Empty;
+                StateHasChanged();
+                await OnMessageSent.InvokeAsync();
+            }
+            catch (Exception fallbackEx)
+            {
+                Console.WriteLine($"Fallback also failed: {fallbackEx.Message}");
+            }
+        }
+    }
+
+    private async Task HandleKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !e.ShiftKey)
+        {
+            await SendMessage();
+        }
+    }
+}
+
+<style>
+.message-input-container {
+    padding: 16px 24px;
+    border-top: 1px solid #e5e7eb;
+    background: white;
+    flex-shrink: 0;
+    position: relative;
+    z-index: 10;
+    pointer-events: auto;
+}
+
+.message-input-wrapper {
+    display: flex;
+    gap: 12px;
+    align-items: flex-end;
+}
+
+.message-textarea {
+    flex: 1;
+    padding: 10px 12px;
+    border: 1px solid #e5e7eb;
+    border-radius: 8px;
+    font-size: 14px;
+    font-family: 'Inter', sans-serif;
+    resize: none;
+    min-height: 40px;
+    max-height: 120px;
+    pointer-events: auto;
+    background: white;
+}
+
+.message-textarea:focus {
+    outline: none;
+    border-color: #2970FE;
+}
+
+.btn-send {
+    padding: 10px 20px;
+    background: #2970FE;
+    color: white;
+    border: none;
+    border-radius: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: 'Inter', sans-serif;
+    transition: background 0.2s;
+}
+
+.btn-send:hover:not(:disabled) {
+    background: #1450DC;
+}
+
+.btn-send:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+</style>

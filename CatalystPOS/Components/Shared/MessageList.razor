@@ -1,0 +1,645 @@
+@using CatalystPOS.Data
+@using CatalystPOS.Services
+@using Microsoft.JSInterop
+@using System.Text.Json
+@inject ChatService ChatService
+@inject IJSRuntime JSRuntime
+@rendermode InteractiveServer
+@implements IAsyncDisposable
+
+<div class="message-list-container">
+    <div class="messages-list" @ref="messagesListRef">
+        @if (messages == null)
+        {
+            <div class="loading">Loading messages...</div>
+        }
+        else if (!messages.Any())
+        {
+            <div class="empty-state">No messages yet. Start the conversation!</div>
+        }
+        else
+        {
+            @foreach (var message in messages.OrderBy(m => m.CreatedAt))
+            {
+                var isOwnMessage = message.SenderId == CurrentEmployeeId;
+                <div class="message-item @(isOwnMessage ? "own-message" : "")" 
+                     data-message-id="@message.Id"
+                     @ontouchstart="@((TouchEventArgs e) => HandleTouchStart(e, message.Id))"
+                     @ontouchmove="@((TouchEventArgs e) => HandleTouchMove(e, message.Id))"
+                     @ontouchend="@((TouchEventArgs e) => HandleTouchEnd(e, message.Id))"
+                     @onmousedown="@((MouseEventArgs e) => HandleMouseDown(e, message.Id))"
+                     @onmousemove="@((MouseEventArgs e) => HandleMouseMove(e, message.Id))"
+                     @onmouseup="@((MouseEventArgs e) => HandleMouseUp(e, message.Id))"
+                     @onmouseleave="@((MouseEventArgs e) => HandleMouseLeave(e, message.Id))">
+                    <div class="message-content">
+                        <div class="message-text">@message.Content</div>
+                        @if (message.Attachments.Any())
+                        {
+                            <div class="message-attachments">
+                                @foreach (var attachment in message.Attachments)
+                                {
+                                    <a href="/uploads/@attachment.FilePath" target="_blank" class="attachment-link">
+                                        📎 @attachment.FileName
+                                    </a>
+                                }
+                            </div>
+                        }
+                    </div>
+                    <div class="message-meta-right">
+                            @if (isOwnMessage && message.ReadReceipts.Any())
+                            {
+                            <div class="read-receipt">✓✓</div>
+                            }
+                        <div class="message-time-hidden" data-time="@message.Id">@message.CreatedAt.ToString("h:mm tt")</div>
+                    </div>
+                </div>
+            }
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter] public Conversation? Conversation { get; set; }
+    [Parameter] public long CurrentEmployeeId { get; set; }
+
+    private List<Message> messages = new();
+    private const string MessagesCacheKey = "chat_messages_";
+    private const string MessagesCacheTimestampKey = "chat_messages_timestamp_";
+    private ElementReference messagesListRef;
+    private Dictionary<long, TouchState> touchStates = new();
+    private long? lastLoadedConversationId = null;
+    private bool shouldAutoScroll = false;
+    
+    private class TouchState
+    {
+        public double StartX { get; set; }
+        public double CurrentX { get; set; }
+        public bool IsDragging { get; set; }
+        public bool IsMouseDown { get; set; }
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Conversation != null)
+        {
+            // Only reload if this is a different conversation
+            if (lastLoadedConversationId != Conversation.Id)
+            {
+                shouldAutoScroll = true; // Scroll when switching conversations
+                await LoadMessagesAsync();
+                lastLoadedConversationId = Conversation.Id;
+            }
+        }
+        else
+        {
+            messages = new List<Message>();
+            lastLoadedConversationId = null;
+            StateHasChanged();
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Only scroll to bottom if explicitly requested (new message sent/received)
+        if (shouldAutoScroll && messages != null && messages.Any())
+        {
+            // Use a longer delay to ensure DOM is fully updated and layout is complete
+            await Task.Delay(100);
+            await ScrollToBottomAsync();
+            shouldAutoScroll = false; // Reset flag after scrolling
+        }
+    }
+
+    private async Task LoadMessagesAsync(bool forceRefresh = false)
+    {
+        if (Conversation != null)
+        {
+            try
+            {
+                var cacheKey = $"{MessagesCacheKey}{Conversation.Id}";
+                var timestampKey = $"{MessagesCacheTimestampKey}{Conversation.Id}";
+                var cachedJson = await JSRuntime.InvokeAsync<string?>("localStorage.getItem", cacheKey);
+                var cachedTimestamp = await JSRuntime.InvokeAsync<string?>("localStorage.getItem", timestampKey);
+                
+                bool useCache = false;
+                
+                if (!forceRefresh && !string.IsNullOrEmpty(cachedJson) && !string.IsNullOrEmpty(cachedTimestamp))
+                {
+                    try
+                    {
+                        if (DateTimeOffset.TryParse(cachedTimestamp, out var timestamp))
+                        {
+                            // Use cache if it's less than 5 minutes old
+                            var cacheAge = DateTimeOffset.UtcNow - timestamp;
+                            if (cacheAge.TotalMinutes < 5)
+                            {
+                                useCache = true;
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        // If timestamp parsing fails, don't use cache
+                    }
+                }
+                
+                if (useCache && !string.IsNullOrEmpty(cachedJson))
+                {
+                    try
+                    {
+                        var cachedData = JsonSerializer.Deserialize<List<CachedMessage>>(cachedJson);
+                        if (cachedData != null && cachedData.Any())
+                        {
+                            // Use cached messages directly - no database call
+                            messages = cachedData.Select(c => new Message
+                            {
+                                Id = c.Id,
+                                ConversationId = c.ConversationId,
+                                SenderId = c.SenderId,
+                                Content = c.Content,
+                                CreatedAt = c.CreatedAt,
+                                EditedAt = c.EditedAt,
+                                IsDeleted = c.IsDeleted
+                            }).ToList();
+                            
+                            // No database call - use cache immediately
+                            StateHasChanged();
+                            // Scroll will happen in OnAfterRenderAsync if shouldAutoScroll is true
+                            return;
+                        }
+                        else
+                        {
+                            useCache = false;
+                        }
+                    }
+                    catch
+                    {
+                        useCache = false;
+                    }
+                }
+                
+                if (!useCache)
+                {
+                    // Load from server
+                    var serverMessages = await ChatService.GetMessagesAsync(Conversation.Id, 0, 100);
+                    
+                    // Update cache
+                    var cacheData = serverMessages.Select(m => new CachedMessage
+                    {
+                        Id = m.Id,
+                        ConversationId = m.ConversationId,
+                        SenderId = m.SenderId,
+                        Content = m.Content,
+                        CreatedAt = m.CreatedAt,
+                        EditedAt = m.EditedAt,
+                        IsDeleted = m.IsDeleted
+                    }).ToList();
+                    var cacheJson = JsonSerializer.Serialize(cacheData);
+                    await JSRuntime.InvokeVoidAsync("localStorage.setItem", cacheKey, cacheJson);
+                    await JSRuntime.InvokeVoidAsync("localStorage.setItem", timestampKey, DateTimeOffset.UtcNow.ToString("O"));
+                    
+                    messages = serverMessages;
+                }
+            }
+            catch
+            {
+                messages = new List<Message>();
+            }
+            StateHasChanged();
+            
+            // Scroll will happen in OnAfterRenderAsync after DOM updates
+        }
+    }
+
+    // Method to manually refresh messages (called from parent when SignalR message arrives)
+    public async Task RefreshMessagesAsync()
+    {
+        if (Conversation != null)
+        {
+            shouldAutoScroll = true; // Enable autoscroll for new messages
+            await LoadMessagesAsync(forceRefresh: true);
+            // Force a render to ensure OnAfterRenderAsync is called
+            StateHasChanged();
+            // Scroll will happen in OnAfterRenderAsync after DOM updates
+        }
+    }
+
+    private async Task ScrollToBottomAsync()
+    {
+        try
+        {
+            // Use multiple attempts with delays to ensure DOM is fully rendered
+            await JSRuntime.InvokeVoidAsync("eval", @"
+                (function() {
+                    function scrollToBottom() {
+                        const container = document.querySelector('.message-list-container');
+                        if (container) {
+                            // Method 1: Scroll the last message into view (most reliable)
+                            const messages = container.querySelectorAll('.message-item');
+                            if (messages.length > 0) {
+                                const lastMessage = messages[messages.length - 1];
+                                lastMessage.scrollIntoView({ behavior: 'auto', block: 'end', inline: 'nearest' });
+                            }
+                            
+                            // Method 2: Also set scrollTop directly as backup
+                            // Use a small timeout to ensure layout is complete
+                            setTimeout(() => {
+                                container.scrollTop = container.scrollHeight;
+                            }, 0);
+                        }
+                    }
+                    
+                    // Try immediately
+                    scrollToBottom();
+                    
+                    // Try after requestAnimationFrame (ensures layout is complete)
+                    requestAnimationFrame(() => {
+                        scrollToBottom();
+                        // Try one more time after another frame to catch any late updates
+                        requestAnimationFrame(() => {
+                            const container = document.querySelector('.message-list-container');
+                            if (container) {
+                                container.scrollTop = container.scrollHeight;
+                            }
+                        });
+                    });
+                })();
+            ");
+        }
+        catch
+        {
+            // Silently fail if JS interop fails
+        }
+    }
+
+    private void HandleTouchStart(TouchEventArgs e, long messageId)
+    {
+        if (e.Touches != null && e.Touches.Length > 0)
+        {
+            touchStates[messageId] = new TouchState
+            {
+                StartX = e.Touches[0].ClientX,
+                CurrentX = e.Touches[0].ClientX,
+                IsDragging = false
+            };
+        }
+    }
+
+    private void HandleTouchMove(TouchEventArgs e, long messageId)
+    {
+        if (e.Touches != null && e.Touches.Length > 0 && touchStates.ContainsKey(messageId))
+        {
+            var state = touchStates[messageId];
+            state.CurrentX = e.Touches[0].ClientX;
+            var deltaX = state.CurrentX - state.StartX;
+            
+            if (Math.Abs(deltaX) > 5)
+            {
+                state.IsDragging = true;
+            }
+            
+            if (state.IsDragging && deltaX < 0)
+            {
+                _ = UpdateMessageTransform(messageId, deltaX);
+            }
+        }
+    }
+
+    private void HandleTouchEnd(TouchEventArgs e, long messageId)
+    {
+        if (touchStates.ContainsKey(messageId))
+        {
+            var state = touchStates[messageId];
+            var deltaX = state.CurrentX - state.StartX;
+            
+            if (deltaX < -50)
+            {
+                _ = ShowTime(messageId);
+            }
+            else
+            {
+                _ = HideTime(messageId);
+            }
+            
+            touchStates.Remove(messageId);
+        }
+    }
+
+    private void HandleMouseDown(MouseEventArgs e, long messageId)
+    {
+        touchStates[messageId] = new TouchState
+        {
+            StartX = e.ClientX,
+            CurrentX = e.ClientX,
+            IsDragging = false,
+            IsMouseDown = true
+        };
+    }
+
+    private void HandleMouseMove(MouseEventArgs e, long messageId)
+    {
+        if (touchStates.ContainsKey(messageId) && touchStates[messageId].IsMouseDown)
+        {
+            var state = touchStates[messageId];
+            state.CurrentX = e.ClientX;
+            var deltaX = state.CurrentX - state.StartX;
+            
+            if (Math.Abs(deltaX) > 5)
+            {
+                state.IsDragging = true;
+            }
+            
+            if (state.IsDragging && deltaX < 0)
+            {
+                _ = UpdateMessageTransform(messageId, deltaX);
+            }
+        }
+    }
+
+    private void HandleMouseUp(MouseEventArgs e, long messageId)
+    {
+        if (touchStates.ContainsKey(messageId))
+        {
+            var state = touchStates[messageId];
+            var deltaX = state.CurrentX - state.StartX;
+            
+            if (deltaX < -50)
+            {
+                _ = ShowTime(messageId);
+            }
+            else
+            {
+                _ = HideTime(messageId);
+            }
+            
+            touchStates.Remove(messageId);
+        }
+    }
+
+    private void HandleMouseLeave(MouseEventArgs e, long messageId)
+    {
+        if (touchStates.ContainsKey(messageId) && touchStates[messageId].IsMouseDown)
+        {
+            var state = touchStates[messageId];
+            var deltaX = state.CurrentX - state.StartX;
+            
+            if (deltaX < -50)
+            {
+                _ = ShowTime(messageId);
+            }
+            else
+            {
+                _ = HideTime(messageId);
+            }
+            
+            touchStates.Remove(messageId);
+        }
+    }
+
+    private async Task UpdateMessageTransform(long messageId, double deltaX)
+    {
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("eval", $@"
+                (function() {{
+                    const message = document.querySelector('[data-message-id=""{messageId}""]');
+                    if (message) {{
+                        const maxTranslate = -60;
+                        const translate = Math.max(maxTranslate, Math.min(0, {deltaX}));
+                        message.style.transform = `translateX(${{translate}}px)`;
+                        const timeElement = message.querySelector('.message-time-hidden');
+                        if (timeElement) {{
+                            if (translate < -5) {{
+                                message.classList.add('dragging');
+                                timeElement.style.setProperty('opacity', '1', 'important');
+                                timeElement.style.setProperty('visibility', 'visible', 'important');
+                                timeElement.style.setProperty('transform', 'translateX(0)', 'important');
+                            }} else {{
+                                message.classList.remove('dragging');
+                                timeElement.style.setProperty('opacity', '0', 'important');
+                                timeElement.style.setProperty('visibility', 'hidden', 'important');
+                                timeElement.style.setProperty('transform', 'translateX(10px)', 'important');
+                            }}
+                        }}
+                    }}
+                }})();
+            ");
+        }
+        catch { }
+    }
+
+    private async Task ShowTime(long messageId)
+    {
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("eval", $@"
+                (function() {{
+                    const message = document.querySelector('[data-message-id=""{messageId}""]');
+                    if (message) {{
+                        message.style.transform = 'translateX(-60px)';
+                        message.classList.add('show-time');
+                        const timeElement = message.querySelector('.message-time-hidden');
+                        if (timeElement) {{
+                            timeElement.style.setProperty('opacity', '1', 'important');
+                            timeElement.style.setProperty('visibility', 'visible', 'important');
+                            timeElement.style.setProperty('transform', 'translateX(0)', 'important');
+                        }}
+                    }}
+                }})();
+            ");
+        }
+        catch { }
+    }
+
+    private async Task HideTime(long messageId)
+    {
+        try
+        {
+            await JSRuntime.InvokeVoidAsync("eval", $@"
+                (function() {{
+                    const message = document.querySelector('[data-message-id=""{messageId}""]');
+                    if (message) {{
+                        message.style.transform = 'translateX(0)';
+                        message.classList.remove('show-time', 'dragging');
+                        const timeElement = message.querySelector('.message-time-hidden');
+                        if (timeElement) {{
+                            timeElement.style.setProperty('opacity', '0', 'important');
+                            timeElement.style.setProperty('visibility', 'hidden', 'important');
+                            timeElement.style.setProperty('transform', 'translateX(10px)', 'important');
+                        }}
+                    }}
+                }})();
+            ");
+        }
+        catch { }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        return ValueTask.CompletedTask;
+    }
+
+    private class CachedMessage
+    {
+        public long Id { get; set; }
+        public long ConversationId { get; set; }
+        public long SenderId { get; set; }
+        public string Content { get; set; } = string.Empty;
+        public DateTimeOffset CreatedAt { get; set; }
+        public DateTimeOffset? EditedAt { get; set; }
+        public bool IsDeleted { get; set; }
+    }
+}
+
+<style>
+.message-list-container {
+    flex: 1;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 16px;
+    background: #f9fafb;
+    min-height: 0;
+    max-height: 100%;
+    display: flex;
+    flex-direction: column;
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+}
+
+.message-list-container:hover {
+    scrollbar-color: #cbd5e1 transparent;
+}
+
+.message-list-container::-webkit-scrollbar {
+    width: 8px;
+}
+
+.message-list-container::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.message-list-container::-webkit-scrollbar-thumb {
+    background: transparent;
+    border-radius: 4px;
+}
+
+.message-list-container:hover::-webkit-scrollbar-thumb {
+    background: #cbd5e1;
+}
+
+.messages-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    overflow-x: hidden;
+}
+
+.message-item {
+    display: flex;
+    flex-direction: row;
+    align-items: flex-end;
+    max-width: 70%;
+    position: relative;
+    transition: transform 0.2s ease-out;
+    cursor: grab;
+    user-select: none;
+    gap: 8px;
+}
+
+.message-item:active {
+    cursor: grabbing;
+}
+
+.message-item.own-message {
+    align-self: flex-end;
+}
+
+.message-content {
+    background: white;
+    padding: 12px 16px;
+    border-radius: 12px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+    position: relative;
+    z-index: 1;
+}
+
+.own-message .message-content {
+    background: #2970FE;
+    color: white;
+}
+
+
+.message-text {
+    font-size: 14px;
+    line-height: 1.5;
+    font-family: 'Inter', sans-serif;
+    word-wrap: break-word;
+}
+
+.message-attachments {
+    margin-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.attachment-link {
+    font-size: 12px;
+    color: #2970FE;
+    text-decoration: none;
+}
+
+.own-message .attachment-link {
+    color: rgba(255, 255, 255, 0.9);
+}
+
+.message-meta-right {
+    display: flex;
+    flex-direction: row;
+    align-items: flex-end;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.read-receipt {
+    color: #2970FE;
+    font-size: 12px;
+    line-height: 1;
+    margin-bottom: 2px;
+    flex-shrink: 0;
+}
+
+.message-time-hidden {
+    font-size: 11px;
+    color: #94a3b8;
+    white-space: nowrap;
+    opacity: 0;
+    visibility: hidden;
+    transform: translateX(10px);
+    transition: opacity 0.1s ease-out, transform 0.1s ease-out, visibility 0.1s ease-out;
+    font-family: 'Inter', sans-serif;
+    pointer-events: none;
+    margin-bottom: 2px;
+    line-height: 1;
+    min-width: 50px;
+}
+
+.message-item.show-time .message-time-hidden,
+.message-item.dragging .message-time-hidden {
+    opacity: 1 !important;
+    visibility: visible !important;
+    transform: translateX(0) !important;
+}
+
+.own-message .message-time-hidden {
+    color: rgba(255, 255, 255, 0.7);
+}
+
+.loading, .empty-state {
+    text-align: center;
+    padding: 48px;
+    color: #64748b;
+    font-size: 14px;
+}
+</style>
+

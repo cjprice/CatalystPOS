@@ -1,0 +1,532 @@
+@using CatalystPOS.Data
+@using CatalystPOS.Services
+@using System.ComponentModel.DataAnnotations
+@inject VendorService VendorService
+
+@if (IsVisible)
+{
+    <div class="modal-overlay modal-visible" @onclick="CloseModal">
+        <div class="modal-content vendor-modal-content" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <h2>@(Vendor == null ? "Add Vendor" : "Edit Vendor")</h2>
+                <button class="modal-close" @onclick="CloseModal">×</button>
+            </div>
+            
+            <EditForm Model="@formModel" OnValidSubmit="HandleSubmit">
+                <DataAnnotationsValidator />
+                
+                <div class="modal-body">
+                    <div class="form-grid">
+                        <div class="form-section full-width">
+                            <label class="form-label">Vendor name <span class="required">*</span></label>
+                            <InputText class="form-control" @bind-Value="formModel.Name" maxlength="256" />
+                            <ValidationMessage For="@(() => formModel.Name)" />
+                        </div>
+
+                        <div class="form-section">
+                            <label class="form-label">Phone</label>
+                            <InputText class="form-control" @bind-Value="formModel.Phone" maxlength="32" placeholder="(___ ) ___-____ x____" />
+                        </div>
+
+                        <div class="form-section">
+                            <label class="form-label">Website</label>
+                            <InputText class="form-control" @bind-Value="formModel.Website" maxlength="512" />
+                        </div>
+
+                        <div class="form-section">
+                            <label class="form-label">Address line 1</label>
+                            <InputText class="form-control" @bind-Value="formModel.AddressLine1" maxlength="256" />
+                        </div>
+
+                        <div class="form-section">
+                            <label class="form-label">Address line 2</label>
+                            <InputText class="form-control" @bind-Value="formModel.AddressLine2" maxlength="256" />
+                        </div>
+
+                        <div class="form-section">
+                            <label class="form-label">City</label>
+                            <InputText class="form-control" @bind-Value="formModel.City" maxlength="128" />
+                        </div>
+
+                        <div class="form-section">
+                            <label class="form-label">State / Province <span class="required">*</span></label>
+                            <InputSelect class="form-control" @bind-Value="formModel.StateProvince">
+                                <option value="">Select state / province</option>
+                                @foreach (var state in usStates)
+                                {
+                                    <option value="@state">@state</option>
+                                }
+                            </InputSelect>
+                            <ValidationMessage For="@(() => formModel.StateProvince)" />
+                        </div>
+
+                        <div class="form-section">
+                            <label class="form-label">Postal Code</label>
+                            <InputText class="form-control" @bind-Value="formModel.PostalCode" maxlength="32" />
+                        </div>
+
+                        <div class="form-section">
+                            <label class="form-label">Tax ID</label>
+                            <InputText class="form-control" @bind-Value="formModel.TaxId" maxlength="64" />
+                        </div>
+
+                        <div class="form-section">
+                            <label class="form-label">Store no.</label>
+                            <InputText class="form-control" @bind-Value="formModel.StoreNo" maxlength="64" />
+                        </div>
+
+                        <div class="form-section">
+                            <label class="form-label">Nexpart NexLink Login</label>
+                            <InputText class="form-control" @bind-Value="formModel.NexpartNexLinkLogin" maxlength="256" />
+                        </div>
+
+                        <div class="form-section">
+                            <label class="form-label">Nexpart NexLink Password</label>
+                            <InputText type="password" class="form-control" @bind-Value="formModel.NexpartNexLinkPassword" maxlength="256" />
+                        </div>
+
+                        <div class="form-section">
+                            <label class="form-label">MyPlace4Parts Seller Id</label>
+                            <InputText class="form-control" @bind-Value="formModel.MyPlace4PartsSellerId" maxlength="128" />
+                        </div>
+
+                        <div class="form-section">
+                            <label class="form-label">MyPlace4Parts Buyer Id</label>
+                            <InputText class="form-control" @bind-Value="formModel.MyPlace4PartsBuyerId" maxlength="128" />
+                        </div>
+
+                        <div class="form-section">
+                            <label class="form-label">Account rep - First Name</label>
+                            <InputText class="form-control" @bind-Value="formModel.AccountRepFirstName" maxlength="128" />
+                        </div>
+
+                        <div class="form-section">
+                            <label class="form-label">Account rep - Last Name</label>
+                            <InputText class="form-control" @bind-Value="formModel.AccountRepLastName" maxlength="128" />
+                        </div>
+
+                        <div class="form-section">
+                            <label class="form-label">Rep Phone</label>
+                            <InputText class="form-control" @bind-Value="formModel.AccountRepPhone" maxlength="32" placeholder="(___ ) ___-____ x____" />
+                        </div>
+
+                        <div class="form-section">
+                            <label class="form-label">Rep Email</label>
+                            <InputText type="email" class="form-control" @bind-Value="formModel.AccountRepEmail" maxlength="320" />
+                        </div>
+
+                        <div class="form-section full-width">
+                            <label class="form-label">Notes</label>
+                            <InputTextArea class="form-control" @bind-Value="formModel.Notes" rows="2" maxlength="2048" style="min-height: 50px;" />
+                        </div>
+
+                        <div class="form-section full-width">
+                            <label class="form-label checkbox-label">
+                                <input type="checkbox" @bind="formModel.IsActive" />
+                                <span>Active</span>
+                            </label>
+                            <div class="form-help-text">Inactive vendors will not appear in vendor selection lists</div>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" @onclick="CloseModal">Cancel</button>
+                    <button type="submit" class="btn btn-primary" disabled="@isSaving">
+                        @(isSaving ? "Saving..." : "Save")
+                    </button>
+                </div>
+            </EditForm>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsVisible { get; set; }
+    [Parameter] public EventCallback<bool> IsVisibleChanged { get; set; }
+    [Parameter] public Vendor? Vendor { get; set; }
+    [Parameter] public EventCallback OnVendorSaved { get; set; }
+
+    private VendorFormModel formModel = new();
+    private bool isSaving = false;
+    private string[] usStates = new[] { "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA", "HI", "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY" };
+
+    protected override Task OnParametersSetAsync()
+    {
+        if (IsVisible)
+        {
+            if (Vendor != null)
+            {
+                formModel = new VendorFormModel
+                {
+                    Id = Vendor.Id,
+                    Name = Vendor.Name,
+                    Phone = Vendor.Phone ?? string.Empty,
+                    Website = Vendor.Website ?? string.Empty,
+                    AddressLine1 = Vendor.AddressLine1 ?? string.Empty,
+                    AddressLine2 = Vendor.AddressLine2 ?? string.Empty,
+                    City = Vendor.City ?? string.Empty,
+                    StateProvince = Vendor.StateProvince ?? string.Empty,
+                    PostalCode = Vendor.PostalCode ?? string.Empty,
+                    TaxId = Vendor.TaxId ?? string.Empty,
+                    AccountRepFirstName = Vendor.AccountRepFirstName ?? string.Empty,
+                    AccountRepLastName = Vendor.AccountRepLastName ?? string.Empty,
+                    AccountRepPhone = Vendor.AccountRepPhone ?? string.Empty,
+                    AccountRepEmail = Vendor.AccountRepEmail ?? string.Empty,
+                    NexpartNexLinkLogin = Vendor.NexpartNexLinkLogin ?? string.Empty,
+                    NexpartNexLinkPassword = Vendor.NexpartNexLinkPassword ?? string.Empty,
+                    MyPlace4PartsSellerId = Vendor.MyPlace4PartsSellerId ?? string.Empty,
+                    MyPlace4PartsBuyerId = Vendor.MyPlace4PartsBuyerId ?? string.Empty,
+                    StoreNo = Vendor.StoreNo ?? string.Empty,
+                    Notes = Vendor.Notes ?? string.Empty,
+                    IsActive = Vendor.IsActive
+                };
+            }
+            else
+            {
+                formModel = new VendorFormModel();
+            }
+        }
+        return Task.CompletedTask;
+    }
+
+    private async Task HandleSubmit()
+    {
+        isSaving = true;
+        try
+        {
+            if (Vendor == null)
+            {
+                var newVendor = new Vendor
+                {
+                    Name = formModel.Name,
+                    Phone = string.IsNullOrWhiteSpace(formModel.Phone) ? null : formModel.Phone,
+                    Website = string.IsNullOrWhiteSpace(formModel.Website) ? null : formModel.Website,
+                    AddressLine1 = string.IsNullOrWhiteSpace(formModel.AddressLine1) ? null : formModel.AddressLine1,
+                    AddressLine2 = string.IsNullOrWhiteSpace(formModel.AddressLine2) ? null : formModel.AddressLine2,
+                    City = string.IsNullOrWhiteSpace(formModel.City) ? null : formModel.City,
+                    StateProvince = string.IsNullOrWhiteSpace(formModel.StateProvince) ? null : formModel.StateProvince,
+                    PostalCode = string.IsNullOrWhiteSpace(formModel.PostalCode) ? null : formModel.PostalCode,
+                    TaxId = string.IsNullOrWhiteSpace(formModel.TaxId) ? null : formModel.TaxId,
+                    AccountRepFirstName = string.IsNullOrWhiteSpace(formModel.AccountRepFirstName) ? null : formModel.AccountRepFirstName,
+                    AccountRepLastName = string.IsNullOrWhiteSpace(formModel.AccountRepLastName) ? null : formModel.AccountRepLastName,
+                    AccountRepPhone = string.IsNullOrWhiteSpace(formModel.AccountRepPhone) ? null : formModel.AccountRepPhone,
+                    AccountRepEmail = string.IsNullOrWhiteSpace(formModel.AccountRepEmail) ? null : formModel.AccountRepEmail,
+                    NexpartNexLinkLogin = string.IsNullOrWhiteSpace(formModel.NexpartNexLinkLogin) ? null : formModel.NexpartNexLinkLogin,
+                    NexpartNexLinkPassword = string.IsNullOrWhiteSpace(formModel.NexpartNexLinkPassword) ? null : formModel.NexpartNexLinkPassword,
+                    MyPlace4PartsSellerId = string.IsNullOrWhiteSpace(formModel.MyPlace4PartsSellerId) ? null : formModel.MyPlace4PartsSellerId,
+                    MyPlace4PartsBuyerId = string.IsNullOrWhiteSpace(formModel.MyPlace4PartsBuyerId) ? null : formModel.MyPlace4PartsBuyerId,
+                    StoreNo = string.IsNullOrWhiteSpace(formModel.StoreNo) ? null : formModel.StoreNo,
+                    Notes = string.IsNullOrWhiteSpace(formModel.Notes) ? null : formModel.Notes,
+                    IsActive = formModel.IsActive
+                };
+                await VendorService.CreateVendorAsync(newVendor);
+            }
+            else
+            {
+                Vendor.Name = formModel.Name;
+                Vendor.Phone = string.IsNullOrWhiteSpace(formModel.Phone) ? null : formModel.Phone;
+                Vendor.Website = string.IsNullOrWhiteSpace(formModel.Website) ? null : formModel.Website;
+                Vendor.AddressLine1 = string.IsNullOrWhiteSpace(formModel.AddressLine1) ? null : formModel.AddressLine1;
+                Vendor.AddressLine2 = string.IsNullOrWhiteSpace(formModel.AddressLine2) ? null : formModel.AddressLine2;
+                Vendor.City = string.IsNullOrWhiteSpace(formModel.City) ? null : formModel.City;
+                Vendor.StateProvince = string.IsNullOrWhiteSpace(formModel.StateProvince) ? null : formModel.StateProvince;
+                Vendor.PostalCode = string.IsNullOrWhiteSpace(formModel.PostalCode) ? null : formModel.PostalCode;
+                Vendor.TaxId = string.IsNullOrWhiteSpace(formModel.TaxId) ? null : formModel.TaxId;
+                Vendor.AccountRepFirstName = string.IsNullOrWhiteSpace(formModel.AccountRepFirstName) ? null : formModel.AccountRepFirstName;
+                Vendor.AccountRepLastName = string.IsNullOrWhiteSpace(formModel.AccountRepLastName) ? null : formModel.AccountRepLastName;
+                Vendor.AccountRepPhone = string.IsNullOrWhiteSpace(formModel.AccountRepPhone) ? null : formModel.AccountRepPhone;
+                Vendor.AccountRepEmail = string.IsNullOrWhiteSpace(formModel.AccountRepEmail) ? null : formModel.AccountRepEmail;
+                Vendor.NexpartNexLinkLogin = string.IsNullOrWhiteSpace(formModel.NexpartNexLinkLogin) ? null : formModel.NexpartNexLinkLogin;
+                Vendor.NexpartNexLinkPassword = string.IsNullOrWhiteSpace(formModel.NexpartNexLinkPassword) ? null : formModel.NexpartNexLinkPassword;
+                Vendor.MyPlace4PartsSellerId = string.IsNullOrWhiteSpace(formModel.MyPlace4PartsSellerId) ? null : formModel.MyPlace4PartsSellerId;
+                Vendor.MyPlace4PartsBuyerId = string.IsNullOrWhiteSpace(formModel.MyPlace4PartsBuyerId) ? null : formModel.MyPlace4PartsBuyerId;
+                Vendor.StoreNo = string.IsNullOrWhiteSpace(formModel.StoreNo) ? null : formModel.StoreNo;
+                Vendor.Notes = string.IsNullOrWhiteSpace(formModel.Notes) ? null : formModel.Notes;
+                Vendor.IsActive = formModel.IsActive;
+                await VendorService.UpdateVendorAsync(Vendor);
+            }
+
+            await OnVendorSaved.InvokeAsync();
+            await CloseModal();
+        }
+        finally
+        {
+            isSaving = false;
+        }
+    }
+
+    private async Task CloseModal()
+    {
+        IsVisible = false;
+        await IsVisibleChanged.InvokeAsync(false);
+    }
+
+    public class VendorFormModel
+    {
+        public long Id { get; set; }
+        
+        [Required(ErrorMessage = "Vendor name is required")]
+        [MaxLength(256)]
+        public string Name { get; set; } = string.Empty;
+        
+        [MaxLength(32)]
+        public string Phone { get; set; } = string.Empty;
+        
+        [MaxLength(512)]
+        public string Website { get; set; } = string.Empty;
+        
+        [MaxLength(256)]
+        public string AddressLine1 { get; set; } = string.Empty;
+        
+        [MaxLength(256)]
+        public string AddressLine2 { get; set; } = string.Empty;
+        
+        [MaxLength(128)]
+        public string City { get; set; } = string.Empty;
+        
+        [Required(ErrorMessage = "State/Province is required")]
+        [MaxLength(64)]
+        public string StateProvince { get; set; } = string.Empty;
+        
+        [MaxLength(32)]
+        public string PostalCode { get; set; } = string.Empty;
+        
+        [MaxLength(64)]
+        public string TaxId { get; set; } = string.Empty;
+        
+        [MaxLength(128)]
+        public string AccountRepFirstName { get; set; } = string.Empty;
+        
+        [MaxLength(128)]
+        public string AccountRepLastName { get; set; } = string.Empty;
+        
+        [MaxLength(32)]
+        public string AccountRepPhone { get; set; } = string.Empty;
+        
+        [MaxLength(320)]
+        public string AccountRepEmail { get; set; } = string.Empty;
+        
+        [MaxLength(256)]
+        public string NexpartNexLinkLogin { get; set; } = string.Empty;
+        
+        [MaxLength(256)]
+        public string NexpartNexLinkPassword { get; set; } = string.Empty;
+        
+        [MaxLength(128)]
+        public string MyPlace4PartsSellerId { get; set; } = string.Empty;
+        
+        [MaxLength(128)]
+        public string MyPlace4PartsBuyerId { get; set; } = string.Empty;
+        
+        [MaxLength(64)]
+        public string StoreNo { get; set; } = string.Empty;
+        
+        [MaxLength(2048)]
+        public string Notes { get; set; } = string.Empty;
+        
+        public bool IsActive { get; set; } = true;
+    }
+}
+
+<style>
+.vendor-modal-content {
+    max-width: 95vw !important;
+    width: 95vw !important;
+    max-height: 90vh;
+    height: 90vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.form-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px 12px;
+}
+
+.form-section {
+    margin-bottom: 0;
+}
+
+.form-section.full-width {
+    grid-column: 1 / -1;
+}
+
+.form-label {
+    display: block;
+    font-size: 11px;
+    font-weight: 600;
+    color: #0f172a;
+    margin-bottom: 3px;
+    font-family: 'Inter', sans-serif;
+}
+
+.form-control {
+    width: 100%;
+    padding: 5px 8px;
+    border: 1px solid #e5e7eb;
+    border-radius: 4px;
+    font-size: 12px;
+    font-family: 'Inter', sans-serif;
+}
+
+.required {
+    color: #dc2626;
+}
+
+.modal-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(0, 0, 0, 0.5);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 10000;
+}
+
+.modal-overlay.modal-visible {
+    display: flex;
+}
+
+.modal-content {
+    background: white;
+    border-radius: 8px;
+    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
+    max-width: 600px;
+    width: 90%;
+    max-height: 90vh;
+    overflow-y: auto;
+}
+
+.modal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 12px;
+    border-bottom: 1px solid #e5e7eb;
+    flex-shrink: 0;
+}
+
+.modal-header h2 {
+    font-size: 18px;
+    font-weight: 600;
+    color: #0f172a;
+    margin: 0;
+    font-family: 'Inter', sans-serif;
+}
+
+.modal-close {
+    background: none;
+    border: none;
+    font-size: 24px;
+    color: #64748b;
+    cursor: pointer;
+    padding: 0;
+    width: 32px;
+    height: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+    transition: all 0.2s;
+}
+
+.modal-close:hover {
+    background: #f1f5f9;
+    color: #0f172a;
+}
+
+.modal-body {
+    padding: 12px;
+    flex: 1;
+    overflow-y: auto;
+    overflow-x: hidden;
+    min-height: 0;
+}
+
+.modal-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 12px;
+    padding: 10px 12px;
+    border-top: 1px solid #e5e7eb;
+    flex-shrink: 0;
+    background: white;
+    position: sticky;
+    bottom: 0;
+    z-index: 10;
+}
+
+.btn {
+    padding: 8px 16px;
+    border-radius: 4px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s;
+    font-family: 'Inter', sans-serif;
+    border: none;
+}
+
+.btn-primary {
+    background-color: #2970FE;
+    color: white;
+}
+
+.btn-primary:hover:not(:disabled) {
+    background-color: #1450DC;
+}
+
+.btn-primary:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.btn-secondary {
+    background-color: #f1f5f9;
+    color: #0f172a;
+}
+
+.btn-secondary:hover {
+    background-color: #e5e7eb;
+}
+
+.validation-message {
+    color: #dc2626;
+    font-size: 12px;
+    margin-top: 4px;
+    display: block;
+}
+
+.checkbox-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+}
+
+.checkbox-label input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+    cursor: pointer;
+    accent-color: #2970FE;
+}
+
+.checkbox-label span {
+    font-weight: 600;
+    color: #0f172a;
+}
+
+.form-help-text {
+    font-size: 12px;
+    color: #64748b;
+    margin-top: 4px;
+    margin-left: 26px;
+}
+</style>
+

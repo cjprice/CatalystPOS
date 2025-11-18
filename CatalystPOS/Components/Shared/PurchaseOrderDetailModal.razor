@@ -1,0 +1,697 @@
+@using CatalystPOS.Data
+@using CatalystPOS.Services
+@inject PurchaseOrderService PurchaseOrderService
+@inject IJSRuntime JSRuntime
+
+@if (IsVisible && PurchaseOrder != null)
+{
+    <div class="modal-overlay modal-visible" @onclick="CloseModal">
+        <div class="modal-content po-detail-modal-content" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <h2>Purchase Order @PurchaseOrder.Number</h2>
+                <button class="modal-close" @onclick="CloseModal">×</button>
+            </div>
+            
+            <div class="modal-body">
+                <div class="po-info-section">
+                    <div class="info-row">
+                        <div class="info-item">
+                            <span class="info-label">Supplier:</span>
+                            <span class="info-value">@PurchaseOrder.SupplierName</span>
+                        </div>
+                        <div class="info-item">
+                            <span class="info-label">Status:</span>
+                            <span class="status-badge @GetStatusClass(PurchaseOrder.Status)">
+                                @PurchaseOrder.Status
+                            </span>
+                        </div>
+                    </div>
+                    <div class="info-row">
+                        <div class="info-item">
+                            <span class="info-label">Order Date:</span>
+                            <span class="info-value">@PurchaseOrder.OrderDate.ToString("MMM d, yyyy")</span>
+                        </div>
+                        <div class="info-item">
+                            <span class="info-label">Expected Date:</span>
+                            <span class="info-value">@(PurchaseOrder.ExpectedDate?.ToString("MMM d, yyyy") ?? "-")</span>
+                        </div>
+                    </div>
+                    @if (PurchaseOrder.RepairOrderId.HasValue)
+                    {
+                        <div class="info-row">
+                            <div class="info-item">
+                                <span class="info-label">Repair Order:</span>
+                                <span class="info-value">@(PurchaseOrder.RepairOrder?.Number ?? $"RO-{PurchaseOrder.RepairOrderId}")</span>
+                            </div>
+                            @if (!string.IsNullOrWhiteSpace(PurchaseOrder.Reference))
+                            {
+                                <div class="info-item">
+                                    <span class="info-label">Reference:</span>
+                                    <span class="info-value">@PurchaseOrder.Reference</span>
+                                </div>
+                            }
+                        </div>
+                    }
+                    <div class="info-row">
+                        <div class="info-item-full">
+                            <span class="info-label">Notes:</span>
+                            <InputTextArea class="form-control notes-input" 
+                                         @bind-Value="notesText" 
+                                         rows="3" 
+                                         maxlength="1024" 
+                                         placeholder="Enter notes..." 
+                                         @bind:after="SaveNotes" />
+                        </div>
+                    </div>
+                </div>
+
+                @if (PurchaseOrder.TrackingNumbers != null && PurchaseOrder.TrackingNumbers.Any())
+                {
+                    <div class="tracking-section">
+                        <div class="tracking-header">
+                            <h3>Tracking Numbers</h3>
+                            <button class="btn btn-secondary btn-sm" @onclick="ShowAddTracking">
+                                Add Tracking Number
+                            </button>
+                        </div>
+                        <div class="tracking-list">
+                            @foreach (var tracking in PurchaseOrder.TrackingNumbers)
+                            {
+                                <div class="tracking-item">
+                                    <div class="tracking-info">
+                                        <div class="tracking-number">@tracking.TrackingNumber</div>
+                                        @if (!string.IsNullOrWhiteSpace(tracking.Carrier))
+                                        {
+                                            <div class="tracking-carrier">@tracking.Carrier</div>
+                                        }
+                                        <div class="tracking-date">Added @tracking.CreatedAt.ToString("MMM d, yyyy")</div>
+                                    </div>
+                                    <button class="btn-icon" @onclick="() => RemoveTracking(tracking.Id)" title="Remove">🗑️</button>
+                                </div>
+                            }
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <div class="tracking-section">
+                        <div class="tracking-header">
+                            <h3>Tracking Numbers</h3>
+                            <button class="btn btn-secondary btn-sm" @onclick="ShowAddTracking">
+                                Add Tracking Number
+                            </button>
+                        </div>
+                        <div class="empty-state-sm">
+                            <p>No tracking numbers added yet.</p>
+                        </div>
+                    </div>
+                }
+
+                <div class="items-section">
+                    <h3>Items</h3>
+                    @if (PurchaseOrder.Items.Any())
+                    {
+                        <table class="items-table">
+                            <thead>
+                                <tr>
+                                    <th>Part</th>
+                                    <th>Qty Ordered</th>
+                                    <th>Qty Received</th>
+                                    <th>Unit Cost</th>
+                                    <th>Core</th>
+                                    <th>Total</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var item in PurchaseOrder.Items)
+                                {
+                                    <tr>
+                                        <td>
+                                            @if (item.Part != null)
+                                            {
+                                                <div>
+                                                    <strong>@item.Part.PartNumber</strong> - @item.Part.Brand
+                                                    <div class="part-desc">@item.Part.Description</div>
+                                                </div>
+                                            }
+                                            else
+                                            {
+                                                <span class="text-muted">Part not found</span>
+                                            }
+                                        </td>
+                                        <td>@item.QuantityOrdered.ToString("F2")</td>
+                                        <td>
+                                            <span class="@(item.QuantityReceived < item.QuantityOrdered ? "partial-qty" : "full-qty")">
+                                                @item.QuantityReceived.ToString("F2")
+                                            </span>
+                                        </td>
+                                        <td>$@item.UnitCost.ToString("F2")</td>
+                                        <td>$@item.Core.ToString("F2")</td>
+                                        <td>$@item.TotalCost.ToString("F2")</td>
+                                    </tr>
+                                }
+                            </tbody>
+                            <tfoot>
+                                <tr>
+                                    <td colspan="5" class="total-label"><strong>Total:</strong></td>
+                                    <td class="total-value"><strong>$@PurchaseOrder.TotalAmount.ToString("F2")</strong></td>
+                                </tr>
+                            </tfoot>
+                        </table>
+                    }
+                    else
+                    {
+                        <div class="empty-state-sm">
+                            <p>No items in this purchase order.</p>
+                        </div>
+                    }
+                </div>
+            </div>
+            
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" @onclick="CloseModal">Close</button>
+            </div>
+        </div>
+    </div>
+}
+
+@if (showAddTrackingModal)
+{
+    <div class="modal-overlay modal-visible" @onclick="CloseAddTrackingModal">
+        <div class="modal-content tracking-modal" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <h2>Add Tracking Number</h2>
+                <button class="modal-close" @onclick="CloseAddTrackingModal">×</button>
+            </div>
+            
+            <div class="modal-body">
+                <div class="form-section">
+                    <label class="form-label">Tracking Number <span class="required">*</span></label>
+                    <InputText class="form-control" @bind-Value="newTrackingNumber" maxlength="256" />
+                </div>
+                <div class="form-section">
+                    <label class="form-label">Carrier</label>
+                    <InputText class="form-control" @bind-Value="newTrackingCarrier" maxlength="128" placeholder="e.g., UPS, FedEx, USPS" />
+                </div>
+            </div>
+            
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" @onclick="CloseAddTrackingModal">Cancel</button>
+                <button type="button" class="btn btn-primary" @onclick="AddTracking" disabled="@(string.IsNullOrWhiteSpace(newTrackingNumber) || isAddingTracking)">
+                    @(isAddingTracking ? "Adding..." : "Add")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsVisible { get; set; }
+    [Parameter] public EventCallback<bool> IsVisibleChanged { get; set; }
+    [Parameter] public PurchaseOrder? PurchaseOrder { get; set; }
+    [Parameter] public EventCallback OnPOUpdated { get; set; }
+
+    private string notesText = string.Empty;
+    private bool showAddTrackingModal = false;
+    private string newTrackingNumber = string.Empty;
+    private string? newTrackingCarrier = null;
+    private bool isAddingTracking = false;
+
+    protected override Task OnParametersSetAsync()
+    {
+        if (IsVisible && PurchaseOrder != null)
+        {
+            notesText = PurchaseOrder.Notes ?? string.Empty;
+        }
+        return Task.CompletedTask;
+    }
+
+    private async Task SaveNotes()
+    {
+        if (PurchaseOrder != null && PurchaseOrder.Notes != notesText)
+        {
+            PurchaseOrder.Notes = string.IsNullOrWhiteSpace(notesText) ? null : notesText;
+            await PurchaseOrderService.UpdatePurchaseOrderAsync(PurchaseOrder);
+            await OnPOUpdated.InvokeAsync();
+        }
+    }
+
+    private void ShowAddTracking()
+    {
+        newTrackingNumber = string.Empty;
+        newTrackingCarrier = null;
+        showAddTrackingModal = true;
+    }
+
+    private void CloseAddTrackingModal()
+    {
+        showAddTrackingModal = false;
+        newTrackingNumber = string.Empty;
+        newTrackingCarrier = null;
+    }
+
+    private async Task AddTracking()
+    {
+        if (PurchaseOrder == null || string.IsNullOrWhiteSpace(newTrackingNumber)) return;
+
+        isAddingTracking = true;
+        try
+        {
+            await PurchaseOrderService.AddTrackingNumberAsync(
+                PurchaseOrder.Id,
+                newTrackingNumber,
+                string.IsNullOrWhiteSpace(newTrackingCarrier) ? null : newTrackingCarrier
+            );
+            
+            // Reload PO to get updated tracking numbers
+            var updatedPO = await PurchaseOrderService.GetPurchaseOrderByIdAsync(PurchaseOrder.Id);
+            if (updatedPO != null)
+            {
+                PurchaseOrder.TrackingNumbers = updatedPO.TrackingNumbers;
+            }
+            
+            CloseAddTrackingModal();
+            StateHasChanged();
+        }
+        finally
+        {
+            isAddingTracking = false;
+        }
+    }
+
+    private async Task RemoveTracking(long trackingId)
+    {
+        if (await JSRuntime.InvokeAsync<bool>("confirm", "Are you sure you want to remove this tracking number?"))
+        {
+            await PurchaseOrderService.RemoveTrackingNumberAsync(trackingId);
+            
+            // Reload PO to get updated tracking numbers
+            if (PurchaseOrder != null)
+            {
+                var updatedPO = await PurchaseOrderService.GetPurchaseOrderByIdAsync(PurchaseOrder.Id);
+                if (updatedPO != null)
+                {
+                    PurchaseOrder.TrackingNumbers = updatedPO.TrackingNumbers;
+                }
+            }
+            
+            StateHasChanged();
+        }
+    }
+
+    private async Task CloseModal()
+    {
+        IsVisible = false;
+        await IsVisibleChanged.InvokeAsync(false);
+    }
+
+    private string GetStatusClass(PurchaseOrderStatus status)
+    {
+        return status switch
+        {
+            PurchaseOrderStatus.Pending => "pending",
+            PurchaseOrderStatus.PartiallyReceived => "partial",
+            PurchaseOrderStatus.Received => "received",
+            PurchaseOrderStatus.Cancelled => "cancelled",
+            _ => ""
+        };
+    }
+}
+
+<style>
+.po-detail-modal-content {
+    max-width: 900px;
+    max-height: 90vh;
+    overflow-y: auto;
+}
+
+.po-info-section {
+    background: #f8fafc;
+    border-radius: 6px;
+    padding: 16px;
+    margin-bottom: 24px;
+}
+
+.info-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    margin-bottom: 12px;
+}
+
+.info-row:last-child {
+    margin-bottom: 0;
+}
+
+.info-item {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.info-item-full {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.info-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: #64748b;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.info-value {
+    font-size: 14px;
+    font-weight: 600;
+    color: #0f172a;
+}
+
+.items-section {
+    margin-top: 24px;
+}
+
+.items-section h3 {
+    font-size: 16px;
+    font-weight: 600;
+    color: #0f172a;
+    margin: 0 0 16px 0;
+    font-family: 'Inter', sans-serif;
+}
+
+.items-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+}
+
+.items-table th {
+    padding: 12px 16px;
+    text-align: left;
+    background: #f8fafc;
+    border-bottom: 2px solid #e5e7eb;
+    font-weight: 600;
+    color: #64748b;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.items-table td {
+    padding: 12px 16px;
+    border-bottom: 1px solid #f1f5f9;
+    color: #0f172a;
+}
+
+.items-table tbody tr:hover {
+    background: #f8fafc;
+}
+
+.items-table tfoot {
+    border-top: 2px solid #e5e7eb;
+}
+
+.items-table tfoot td {
+    padding: 16px;
+    font-size: 14px;
+}
+
+.total-label {
+    text-align: right;
+}
+
+.total-value {
+    font-size: 16px;
+    color: #0f172a;
+}
+
+.part-desc {
+    font-size: 12px;
+    color: #64748b;
+    margin-top: 2px;
+}
+
+.partial-qty {
+    color: #f59e0b;
+    font-weight: 600;
+}
+
+.full-qty {
+    color: #059669;
+    font-weight: 600;
+}
+
+.status-badge {
+    display: inline-block;
+    padding: 4px 10px;
+    border-radius: 12px;
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.status-badge.pending {
+    background: #fef3c7;
+    color: #92400e;
+}
+
+.status-badge.partial {
+    background: #dbeafe;
+    color: #1e40af;
+}
+
+.status-badge.received {
+    background: #d1fae5;
+    color: #065f46;
+}
+
+.status-badge.cancelled {
+    background: #f3f4f6;
+    color: #6b7280;
+}
+
+.empty-state-sm {
+    text-align: center;
+    padding: 24px;
+    color: #64748b;
+    font-size: 13px;
+}
+
+.text-muted {
+    color: #9ca3af;
+}
+
+.modal-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(0, 0, 0, 0.5);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 10000;
+}
+
+.modal-overlay.modal-visible {
+    display: flex;
+}
+
+.modal-content {
+    background: white;
+    border-radius: 8px;
+    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
+    max-width: 600px;
+    width: 90%;
+    max-height: 90vh;
+    overflow-y: auto;
+}
+
+.modal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 20px 24px;
+    border-bottom: 1px solid #e5e7eb;
+}
+
+.modal-header h2 {
+    font-size: 20px;
+    font-weight: 600;
+    color: #0f172a;
+    margin: 0;
+    font-family: 'Inter', sans-serif;
+}
+
+.modal-close {
+    background: none;
+    border: none;
+    font-size: 24px;
+    color: #64748b;
+    cursor: pointer;
+    padding: 0;
+    width: 32px;
+    height: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+    transition: all 0.2s;
+}
+
+.modal-close:hover {
+    background: #f1f5f9;
+    color: #0f172a;
+}
+
+.modal-body {
+    padding: 24px;
+}
+
+.modal-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 12px;
+    padding: 20px 24px;
+    border-top: 1px solid #e5e7eb;
+}
+
+.btn {
+    padding: 10px 20px;
+    border-radius: 6px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s;
+    font-family: 'Inter', sans-serif;
+    border: none;
+}
+
+.btn-secondary {
+    background-color: #f1f5f9;
+    color: #0f172a;
+}
+
+.btn-secondary:hover {
+    background-color: #e5e7eb;
+}
+
+.btn-primary {
+    background-color: #2970FE;
+    color: white;
+}
+
+.btn-primary:hover:not(:disabled) {
+    background-color: #1450DC;
+}
+
+.btn-primary:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.btn-sm {
+    padding: 6px 12px;
+    font-size: 13px;
+}
+
+.notes-input {
+    margin-top: 8px;
+    font-family: 'Inter', sans-serif;
+}
+
+.tracking-section {
+    margin-top: 24px;
+    padding-top: 24px;
+    border-top: 2px solid #e5e7eb;
+}
+
+.tracking-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 16px;
+}
+
+.tracking-header h3 {
+    font-size: 16px;
+    font-weight: 600;
+    color: #0f172a;
+    margin: 0;
+    font-family: 'Inter', sans-serif;
+}
+
+.tracking-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.tracking-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 12px 16px;
+    background: #f9fafb;
+    border: 1px solid #e5e7eb;
+    border-radius: 6px;
+}
+
+.tracking-info {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.tracking-number {
+    font-size: 14px;
+    font-weight: 600;
+    color: #0f172a;
+}
+
+.tracking-carrier {
+    font-size: 12px;
+    color: #64748b;
+}
+
+.tracking-date {
+    font-size: 11px;
+    color: #94a3b8;
+}
+
+.tracking-modal {
+    max-width: 400px;
+}
+
+.form-section {
+    margin-bottom: 20px;
+}
+
+.form-label {
+    display: block;
+    font-size: 13px;
+    font-weight: 600;
+    color: #0f172a;
+    margin-bottom: 6px;
+    font-family: 'Inter', sans-serif;
+}
+
+.form-control {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid #e5e7eb;
+    border-radius: 6px;
+    font-size: 14px;
+    font-family: 'Inter', sans-serif;
+}
+
+.required {
+    color: #dc2626;
+}
+</style>
+

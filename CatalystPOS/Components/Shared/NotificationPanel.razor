@@ -1,0 +1,450 @@
+@using CatalystPOS.Data
+@using CatalystPOS.Services
+@using CatalystPOS.Utilities
+@using Microsoft.AspNetCore.SignalR.Client
+@using Microsoft.JSInterop
+@inject NotificationService NotificationService
+@inject CurrentEmployeeService CurrentEmployeeService
+@inject IServiceScopeFactory ServiceScopeFactory
+@inject NavigationManager Navigation
+@inject IJSRuntime JSRuntime
+@inject ChatService ChatService
+@implements IAsyncDisposable
+@rendermode InteractiveServer
+
+<div class="notification-container">
+    <button type="button" class="notification-button" @onclick="TogglePanel" @onclick:stopPropagation="true">
+        <div class="notification-icon-container">
+            <img src="/assets/white-menu-icons/chalkboard-user.png" class="notification-icon" alt="Inbox" />
+            @if (unreadCount > 0)
+            {
+                <span class="notification-badge">@unreadCount</span>
+            }
+        </div>
+    </button>
+
+    @if (showPanel)
+    {
+        <div class="notification-backdrop" @onclick="ClosePanel" @onclick:preventDefault="true"></div>
+        <div class="notification-panel" @onclick:stopPropagation="true">
+            <div class="notification-panel-header">
+                <h3>Inbox</h3>
+            </div>
+            <div class="notification-list">
+                @if (notifications == null)
+                {
+                    <div class="loading">Loading...</div>
+                }
+                else if (!notifications.Any())
+                {
+                    <div class="empty-state">No items in inbox</div>
+                }
+                else
+                {
+                    @foreach (var notification in notifications)
+                    {
+                        var senderName = senderNames.ContainsKey(notification.Id) 
+                            ? senderNames[notification.Id] 
+                            : "Unknown";
+                        <div class="notification-item @(notification.IsRead ? "" : "unread")" 
+                             @onclick="() => HandleNotificationClick(notification)">
+                            <div class="notification-header">New Message from @senderName</div>
+                            <div class="notification-text">@notification.Content</div>
+                            <div class="notification-timestamp">@GetFormattedTimestamp(notification.CreatedAt)</div>
+                        </div>
+                    }
+                }
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    private bool showPanel = false;
+    private List<Notification>? notifications;
+    private int unreadCount = 0;
+    private HubConnection? hubConnection;
+    private Dictionary<long, string> senderNames = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadNotificationsAsync();
+        await InitializeSignalRAsync();
+    }
+
+    private async Task InitializeSignalRAsync()
+    {
+        try
+        {
+            var baseUrl = Navigation.BaseUri.TrimEnd('/');
+            hubConnection = new HubConnectionBuilder()
+                .WithUrl($"{baseUrl}/hubs/chat")
+                .WithAutomaticReconnect()
+                .Build();
+
+            // Handle new notifications via SignalR
+            hubConnection.On("NewNotification", async () =>
+            {
+                Console.WriteLine("NotificationPanel: NewNotification received via SignalR");
+                await InvokeAsync(async () =>
+                {
+                    // Invalidate cache and reload notifications
+                    // Only reload if panel is open, otherwise just update badge count
+                    await LoadNotificationsAsync();
+                    StateHasChanged();
+                });
+            });
+            
+            // Also listen for broadcast version with employee ID filtering
+            hubConnection.On<string>("NewNotificationForUser", async (targetEmployeeId) =>
+            {
+                var currentEmployeeId = CurrentEmployeeService.CurrentEmployeeId?.ToString();
+                if (targetEmployeeId == currentEmployeeId)
+                {
+                    Console.WriteLine($"NotificationPanel: NewNotificationForUser received via SignalR for employee {targetEmployeeId}");
+                    await InvokeAsync(async () =>
+                    {
+                        // Invalidate cache and reload once
+                        await LoadNotificationsAsync();
+                        StateHasChanged();
+                    });
+                }
+            });
+
+            await hubConnection.StartAsync();
+        }
+        catch
+        {
+            // Silently fail - notifications will still work, just not real-time
+        }
+    }
+
+    private void OnEmployeeChanged()
+    {
+        InvokeAsync(async () =>
+        {
+            await LoadNotificationsAsync();
+            StateHasChanged();
+        });
+    }
+
+    private async Task LoadNotificationsAsync()
+    {
+        try
+        {
+            var employeeId = CurrentEmployeeService.CurrentEmployeeId ?? 0;
+            if (employeeId == 0) return;
+            
+            // Use the injected service if available, otherwise create a new scope
+            if (NotificationService != null)
+            {
+                // Always update the unread count for the badge
+                unreadCount = await NotificationService.GetNotificationCountAsync(employeeId);
+                Console.WriteLine($"NotificationPanel: Updated unreadCount to {unreadCount} for employee {employeeId}");
+                
+                // Load notifications based on panel state
+                if (showPanel)
+                {
+                    // When panel is open, show all notifications (last 20, read and unread)
+                    notifications = await NotificationService.GetAllNotificationsAsync(employeeId, 0, 20);
+                    // Load sender names for chat messages
+                    await LoadSenderNamesAsync();
+                }
+                // When panel is closed, we don't need to load the notifications list
+                // The unreadCount is already set above for the badge
+            }
+            else if (ServiceScopeFactory != null)
+            {
+                using var scope = ServiceScopeFactory.CreateScope();
+                var notificationService = scope.ServiceProvider.GetRequiredService<NotificationService>();
+                var scopeEmployeeId = CurrentEmployeeService.CurrentEmployeeId ?? 0;
+                if (scopeEmployeeId > 0)
+                {
+                    // Always update the unread count for the badge
+                    unreadCount = await notificationService.GetNotificationCountAsync(scopeEmployeeId);
+                    
+                    // Load notifications based on panel state
+                    if (showPanel)
+                    {
+                        // When panel is open, show all notifications (last 20, read and unread)
+                        notifications = await notificationService.GetAllNotificationsAsync(scopeEmployeeId, 0, 20);
+                        // Load sender names for chat messages
+                        await LoadSenderNamesAsync();
+                    }
+                    // When panel is closed, we don't need to load the notifications list
+                    // The unreadCount is already set above for the badge
+                }
+            }
+        }
+        catch
+        {
+            // Silently fail - don't break the UI
+            notifications = new List<Notification>();
+            unreadCount = 0;
+        }
+    }
+
+    private async Task TogglePanel()
+    {
+        showPanel = !showPanel;
+        if (showPanel)
+        {
+            await LoadNotificationsAsync();
+            // Automatically mark all notifications as read when panel is opened
+            var employeeId = CurrentEmployeeService.CurrentEmployeeId ?? 0;
+            if (employeeId > 0)
+            {
+                await NotificationService.MarkAllNotificationsAsReadAsync(employeeId);
+                await LoadNotificationsAsync(); // Reload to refresh read status and badge count
+                
+                // Notify SignalR that notifications were marked as read
+                if (hubConnection?.State == HubConnectionState.Connected)
+                {
+                    await hubConnection.SendAsync("NotifyBadgeUpdate", employeeId.ToString());
+                }
+            }
+        }
+        else
+        {
+            // Panel is being closed - refresh badge count to ensure it's accurate
+            await LoadNotificationsAsync();
+        }
+        StateHasChanged();
+    }
+
+    private async Task ClosePanel()
+    {
+        showPanel = false;
+        // Refresh badge count when panel is closed
+        await LoadNotificationsAsync();
+        StateHasChanged();
+    }
+
+    private Task HandleNotificationClick(Notification notification)
+    {
+        // Notifications are already marked as read when panel opens, so we don't need to mark individually
+        // Navigate based on notification type
+        if (notification.Type == NotificationType.ChatMessage && notification.RelatedId.HasValue)
+        {
+            Navigation.NavigateTo("/chat");
+        }
+        else if (notification.Type == NotificationType.ROAssignment && notification.RelatedId.HasValue)
+        {
+            // TODO: Navigate to RO detail
+        }
+
+        showPanel = false;
+        return Task.CompletedTask;
+    }
+
+    private string GetTimeAgo(DateTimeOffset dateTime)
+    {
+        return DateTimeFormatter.FormatTimeAgo(dateTime, shortFormat: true);
+    }
+
+    private string GetFormattedTime(DateTimeOffset dateTime)
+    {
+        return DateTimeFormatter.FormatRelativeTime(dateTime);
+    }
+
+    private string GetFormattedTimestamp(DateTimeOffset dateTime)
+    {
+        return DateTimeFormatter.FormatTimestamp(dateTime);
+    }
+
+    private async Task LoadSenderNamesAsync()
+    {
+        if (notifications == null) return;
+        
+        senderNames.Clear();
+        foreach (var notification in notifications.Where(n => n.Type == NotificationType.ChatMessage && n.RelatedId.HasValue))
+        {
+            try
+            {
+                var relatedId = notification.RelatedId!.Value; // Safe because we filtered for HasValue
+                var message = await ChatService.GetMessageByIdAsync(relatedId);
+                if (message?.Sender != null)
+                {
+                    senderNames[notification.Id] = $"{message.Sender.FirstName} {message.Sender.LastName}";
+                }
+            }
+            catch
+            {
+                // Skip if lookup fails
+            }
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (hubConnection != null)
+        {
+            await hubConnection.DisposeAsync();
+        }
+    }
+}
+
+<style>
+.notification-container {
+    position: relative;
+    pointer-events: auto;
+    z-index: 1000;
+}
+
+.notification-button {
+    position: relative;
+    background: none;
+    border: none;
+    cursor: pointer;
+    padding: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: auto !important;
+    z-index: 1001;
+    user-select: none;
+    -webkit-user-select: none;
+    outline: none;
+}
+
+.notification-icon-container {
+    position: relative;
+    width: 20px;
+    height: 20px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.notification-icon {
+    width: 20px;
+    height: 20px;
+    object-fit: contain;
+    display: block;
+}
+
+.notification-badge {
+    position: absolute;
+    top: -6px;
+    right: -6px;
+    background: #ef4444;
+    color: white;
+    border-radius: 10px;
+    padding: 2px 6px;
+    font-size: 11px;
+    font-weight: 600;
+    min-width: 18px;
+    text-align: center;
+    z-index: 10;
+    line-height: 1.2;
+}
+
+.notification-backdrop {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: transparent;
+    z-index: 10000;
+}
+
+.notification-panel {
+    position: fixed;
+    top: 56px;
+    right: 24px;
+    width: 360px;
+    max-height: calc(100vh - 80px);
+    background: white;
+    border-radius: 8px;
+    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
+    z-index: 10001;
+    display: flex;
+    flex-direction: column;
+    pointer-events: auto;
+    overflow: hidden;
+}
+
+.notification-panel-header {
+    padding: 16px;
+    border-bottom: 1px solid #e5e7eb;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.notification-panel-header h3 {
+    font-size: 16px;
+    font-weight: 600;
+    margin: 0;
+    font-family: 'Inter', sans-serif;
+    color: #0f172a;
+}
+
+.btn-mark-all-read {
+    font-size: 12px;
+    color: #2970FE;
+    background: none;
+    border: none;
+    cursor: pointer;
+    font-weight: 600;
+    font-family: 'Inter', sans-serif;
+}
+
+.notification-list {
+    flex: 1;
+    overflow-y: auto;
+    max-height: 400px;
+}
+
+.notification-item {
+    padding: 16px;
+    border-bottom: 1px solid #e5e7eb;
+    cursor: pointer;
+    transition: background 0.2s;
+}
+
+.notification-item:hover {
+    background: #f9fafb;
+}
+
+.notification-item.unread {
+    background: #f0f9ff;
+}
+
+.notification-header {
+    font-size: 14px;
+    font-weight: 600;
+    color: #0f172a;
+    font-family: 'Inter', sans-serif;
+    margin-bottom: 8px;
+    line-height: 1.4;
+}
+
+.notification-text {
+    font-size: 13px;
+    color: #0f172a;
+    font-family: 'Inter', sans-serif;
+    line-height: 1.6;
+    margin: 8px 0;
+}
+
+.notification-timestamp {
+    font-size: 12px;
+    color: #0f172a;
+    font-family: 'Inter', sans-serif;
+    background: #e0f2fe;
+    padding: 4px 8px;
+    border-radius: 4px;
+    display: inline-block;
+    margin-top: 4px;
+}
+
+.loading, .empty-state {
+    padding: 24px;
+    text-align: center;
+    color: #64748b;
+    font-size: 14px;
+}
+</style>
+

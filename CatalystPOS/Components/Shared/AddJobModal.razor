@@ -1,0 +1,440 @@
+@using CatalystPOS.Data
+@using CatalystPOS.Services
+@using System.ComponentModel.DataAnnotations
+@using System.Text.Json
+@inject JobService JobService
+@inject SettingsService SettingsService
+
+@if (IsVisible)
+{
+<div class="modal-overlay modal-visible" @onclick="CloseModal">
+    <div class="modal-content" @onclick:stopPropagation="true">
+        <div class="modal-header">
+            <h2>@(Job == null ? "Add Job" : "Edit Job")</h2>
+            <button class="modal-close" @onclick="CloseModal">×</button>
+        </div>
+        
+        <EditForm Model="@formModel" OnValidSubmit="HandleSubmit">
+            <DataAnnotationsValidator />
+            
+            <div class="modal-body">
+                <div class="form-section">
+                    <label class="form-label">Description <span class="required">*</span></label>
+                    <InputTextArea class="form-control" @bind-Value="formModel.Description" rows="3" placeholder="Enter job description" />
+                    <ValidationMessage For="@(() => formModel.Description)" />
+                </div>
+
+                <div class="form-section">
+                    <h3>Labor</h3>
+                    <button type="button" class="btn btn-sm btn-outline-primary" @onclick="AddLaborItem">+ Add Labor</button>
+                    
+                    @if (formModel.LaborItems.Any())
+                    {
+                        <div class="items-list">
+                            @for (var i = 0; i < formModel.LaborItems.Count; i++)
+                            {
+                                var index = i;
+                                <div class="item-row">
+                                    <div class="form-row">
+                                        <div class="form-group">
+                                            <label class="form-label">Code</label>
+                                            <InputText class="form-control" @bind-Value="formModel.LaborItems[index].Code" placeholder="Code" />
+                                        </div>
+                                        <div class="form-group">
+                                            <label class="form-label">Description</label>
+                                            <InputText class="form-control" @bind-Value="formModel.LaborItems[index].Description" placeholder="Description" />
+                                        </div>
+                                        <div class="form-group">
+                                            <label class="form-label">Hours</label>
+                                            <InputNumber class="form-control" @bind-Value="formModel.LaborItems[index].Qty" step="0.1" min="0" />
+                                        </div>
+                                        <div class="form-group">
+                                            <label class="form-label">Rate</label>
+                                            <InputNumber class="form-control" @bind-Value="formModel.LaborItems[index].UnitPrice" step="0.01" min="0" />
+                                        </div>
+                                        <div class="form-group">
+                                            <label class="form-label">Discount %</label>
+                                            <InputNumber class="form-control" @bind-Value="formModel.LaborItems[index].DiscountPercent" step="0.01" min="0" max="100" />
+                                        </div>
+                                        <div class="form-group">
+                                            <button type="button" class="btn btn-sm btn-danger" @onclick="() => RemoveLaborItem(index)">Remove</button>
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+
+                <div class="form-section">
+                    <h3>Parts</h3>
+                    <button type="button" class="btn btn-sm btn-outline-primary" @onclick="AddPartItem">+ Add Part</button>
+                    
+                    @if (formModel.PartItems.Any())
+                    {
+                        <div class="items-list">
+                            @for (var i = 0; i < formModel.PartItems.Count; i++)
+                            {
+                                var index = i;
+                                <div class="item-row">
+                                    <div class="form-row">
+                                        <div class="form-group">
+                                            <label class="form-label">Code</label>
+                                            <InputText class="form-control" @bind-Value="formModel.PartItems[index].Code" placeholder="Part code" />
+                                        </div>
+                                        <div class="form-group">
+                                            <label class="form-label">Description</label>
+                                            <InputText class="form-control" @bind-Value="formModel.PartItems[index].Description" placeholder="Part description" />
+                                        </div>
+                                        <div class="form-group">
+                                            <label class="form-label">Qty</label>
+                                            <InputNumber class="form-control" @bind-Value="formModel.PartItems[index].Qty" step="0.01" min="0" />
+                                        </div>
+                                        <div class="form-group">
+                                            <label class="form-label">Unit Price</label>
+                                            <InputNumber class="form-control" @bind-Value="formModel.PartItems[index].UnitPrice" step="0.01" min="0" />
+                                        </div>
+                                        <div class="form-group">
+                                            <label class="form-label">Discount %</label>
+                                            <InputNumber class="form-control" @bind-Value="formModel.PartItems[index].DiscountPercent" step="0.01" min="0" max="100" />
+                                        </div>
+                                        <div class="form-group">
+                                            <button type="button" class="btn btn-sm btn-danger" @onclick="() => RemovePartItem(index)">Remove</button>
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+            </div>
+            
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" @onclick="CloseModal">Cancel</button>
+                <button type="submit" class="btn btn-primary">Save Job</button>
+            </div>
+        </EditForm>
+    </div>
+</div>
+}
+
+@code {
+    [Parameter] public bool IsVisible { get; set; }
+    [Parameter] public EventCallback<bool> IsVisibleChanged { get; set; }
+    [Parameter] public long RepairOrderId { get; set; }
+    [Parameter] public Job? Job { get; set; }
+    [Parameter] public EventCallback<Job> OnJobCreated { get; set; }
+    [Parameter] public EventCallback<Job> OnJobUpdated { get; set; }
+
+    private JobFormModel formModel = new();
+    private decimal defaultLaborRate = 0;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (IsVisible)
+        {
+            await LoadDefaultLaborRateAsync();
+            
+            if (Job != null)
+            {
+                // Load job data for editing
+                await LoadJobForEditing();
+            }
+            else
+            {
+                // Reset form for new job
+                formModel = new JobFormModel();
+            }
+        }
+    }
+
+    private async Task LoadJobForEditing()
+    {
+        if (Job == null) return;
+
+        // Reload job with items
+        var jobWithItems = await JobService.GetByIdAsync(Job.Id);
+        if (jobWithItems == null) return;
+
+        formModel.Description = jobWithItems.Description;
+        formModel.LaborItems = jobWithItems.Items
+            .Where(i => i.Type == RepairOrderItemType.Labor)
+            .Select(i => new LaborItemModel
+            {
+                Id = i.Id,
+                Code = i.Code,
+                Description = i.Description,
+                Qty = i.Qty,
+                UnitPrice = i.UnitPrice,
+                DiscountPercent = (i.Discount ?? 0) * 100
+            })
+            .ToList();
+
+        formModel.PartItems = jobWithItems.Items
+            .Where(i => i.Type == RepairOrderItemType.Part)
+            .Select(i => new PartItemModel
+            {
+                Id = i.Id,
+                Code = i.Code,
+                Description = i.Description,
+                Qty = i.Qty,
+                UnitPrice = i.UnitPrice,
+                DiscountPercent = (i.Discount ?? 0) * 100
+            })
+            .ToList();
+    }
+
+    private class JobFormModel
+    {
+        [Required(ErrorMessage = "Description is required")]
+        [MaxLength(512)]
+        public string Description { get; set; } = string.Empty;
+
+        public List<LaborItemModel> LaborItems { get; set; } = new();
+        public List<PartItemModel> PartItems { get; set; } = new();
+    }
+
+    private class LaborItemModel
+    {
+        public long Id { get; set; }
+        public string? Code { get; set; }
+        public string Description { get; set; } = string.Empty;
+        public decimal Qty { get; set; } = 0;
+        public decimal UnitPrice { get; set; } = 0;
+        public decimal DiscountPercent { get; set; } = 0;
+    }
+
+    private class LaborRateModel
+    {
+        public string Name { get; set; } = string.Empty;
+        public decimal Rate { get; set; }
+    }
+
+    private class PartItemModel
+    {
+        public long Id { get; set; }
+        public string? Code { get; set; }
+        public string Description { get; set; } = string.Empty;
+        public decimal Qty { get; set; } = 1;
+        public decimal UnitPrice { get; set; } = 0;
+        public decimal DiscountPercent { get; set; } = 0;
+    }
+
+    private async Task LoadDefaultLaborRateAsync()
+    {
+        var ratesJson = await SettingsService.GetValueAsync("LaborRates");
+        if (!string.IsNullOrEmpty(ratesJson))
+        {
+            try
+            {
+                var rates = JsonSerializer.Deserialize<List<LaborRateModel>>(ratesJson);
+                if (rates != null && rates.Any())
+                {
+                    // Use "Retail" rate if available, otherwise use the first rate
+                    var retailRate = rates.FirstOrDefault(r => r.Name.Equals("Retail", StringComparison.OrdinalIgnoreCase));
+                    defaultLaborRate = retailRate?.Rate ?? rates.First().Rate;
+                }
+            }
+            catch
+            {
+                // If deserialization fails, use hardcoded default
+                defaultLaborRate = 158.40m; // Default Retail rate
+            }
+        }
+        else
+        {
+            // Use hardcoded default if no rates are configured
+            defaultLaborRate = 158.40m; // Default Retail rate
+        }
+    }
+
+    private void AddLaborItem()
+    {
+        formModel.LaborItems.Add(new LaborItemModel 
+        { 
+            UnitPrice = defaultLaborRate,
+            Qty = 0
+        });
+    }
+
+    private void RemoveLaborItem(int index)
+    {
+        if (index >= 0 && index < formModel.LaborItems.Count)
+        {
+            formModel.LaborItems.RemoveAt(index);
+        }
+    }
+
+    private void AddPartItem()
+    {
+        formModel.PartItems.Add(new PartItemModel());
+    }
+
+    private void RemovePartItem(int index)
+    {
+        if (index >= 0 && index < formModel.PartItems.Count)
+        {
+            formModel.PartItems.RemoveAt(index);
+        }
+    }
+
+    private async Task HandleSubmit()
+    {
+        Job job;
+        
+        if (Job != null)
+        {
+            // Editing existing job
+            var existingJob = await JobService.GetByIdAsync(Job.Id);
+            if (existingJob == null) return;
+
+            existingJob.Description = formModel.Description;
+            
+            // Remove existing items
+            existingJob.Items.Clear();
+            
+            job = existingJob;
+        }
+        else
+        {
+            // Creating new job
+            job = new Job
+            {
+                RepairOrderId = RepairOrderId,
+                Description = formModel.Description
+            };
+            job = await JobService.CreateAsync(job);
+        }
+
+        // Add labor items
+        foreach (var labor in formModel.LaborItems)
+        {
+            if (!string.IsNullOrWhiteSpace(labor.Description) || labor.Qty > 0 || labor.UnitPrice > 0)
+            {
+                job.Items.Add(new RepairOrderItem
+                {
+                    Id = labor.Id > 0 ? labor.Id : 0,
+                    RepairOrderId = RepairOrderId,
+                    JobId = job.Id,
+                    Type = RepairOrderItemType.Labor,
+                    Code = labor.Code,
+                    Description = labor.Description,
+                    Qty = labor.Qty,
+                    UnitPrice = labor.UnitPrice,
+                    Discount = labor.DiscountPercent > 0 ? labor.DiscountPercent / 100 : null
+                });
+            }
+        }
+
+        // Add part items
+        foreach (var part in formModel.PartItems)
+        {
+            if (!string.IsNullOrWhiteSpace(part.Description) || part.Qty > 0 || part.UnitPrice > 0)
+            {
+                job.Items.Add(new RepairOrderItem
+                {
+                    Id = part.Id > 0 ? part.Id : 0,
+                    RepairOrderId = RepairOrderId,
+                    JobId = job.Id,
+                    Type = RepairOrderItemType.Part,
+                    Code = part.Code,
+                    Description = part.Description,
+                    Qty = part.Qty,
+                    UnitPrice = part.UnitPrice,
+                    Discount = part.DiscountPercent > 0 ? part.DiscountPercent / 100 : null
+                });
+            }
+        }
+
+        job = await JobService.UpdateAsync(job);
+
+        if (Job != null)
+        {
+            await OnJobUpdated.InvokeAsync(job);
+        }
+        else
+        {
+            await OnJobCreated.InvokeAsync(job);
+        }
+        
+        await CloseModal();
+    }
+
+    private async Task CloseModal()
+    {
+        formModel = new JobFormModel();
+        IsVisible = false;
+        await IsVisibleChanged.InvokeAsync(false);
+    }
+}
+
+<style>
+    .form-section {
+        margin-bottom: 24px;
+    }
+
+    .form-section h3 {
+        font-size: 16px;
+        font-weight: 600;
+        margin-bottom: 12px;
+        color: #111926;
+    }
+
+    .items-list {
+        margin-top: 12px;
+    }
+
+    .item-row {
+        padding: 12px;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        margin-bottom: 12px;
+        background: #f9fafb;
+    }
+
+    .form-row {
+        display: grid;
+        grid-template-columns: 1fr 2fr 1fr 1fr 1fr auto;
+        gap: 12px;
+        align-items: end;
+    }
+
+    .form-group {
+        display: flex;
+        flex-direction: column;
+    }
+
+    .form-group label {
+        font-size: 12px;
+        font-weight: 500;
+        margin-bottom: 4px;
+        color: #64748b;
+    }
+
+    .btn-sm {
+        padding: 6px 12px;
+        font-size: 12px;
+    }
+
+    .btn-outline-primary {
+        background: white;
+        border: 1px solid #2970FE;
+        color: #2970FE;
+    }
+
+    .btn-outline-primary:hover {
+        background: #2970FE;
+        color: white;
+    }
+
+    .btn-danger {
+        background: #ef4444;
+        color: white;
+        border: none;
+    }
+
+    .btn-danger:hover {
+        background: #dc2626;
+    }
+</style>
+

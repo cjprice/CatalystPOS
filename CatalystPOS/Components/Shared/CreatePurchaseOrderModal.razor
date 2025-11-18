@@ -1,0 +1,489 @@
+@using CatalystPOS.Data
+@using CatalystPOS.Services
+@using System.ComponentModel.DataAnnotations
+@inject PurchaseOrderService PurchaseOrderService
+@inject InventoryService InventoryService
+
+@if (IsVisible)
+{
+    <div class="modal-overlay modal-visible" @onclick="CloseModal">
+        <div class="modal-content po-modal-content" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <h2>Create Purchase Order</h2>
+                <button class="modal-close" @onclick="CloseModal">×</button>
+            </div>
+            
+            <EditForm Model="@formModel" OnValidSubmit="HandleSubmit">
+                <DataAnnotationsValidator />
+                
+                <div class="modal-body">
+                    <div class="form-section">
+                        <label class="form-label">Supplier Name <span class="required">*</span></label>
+                        <InputText class="form-control" @bind-Value="formModel.SupplierName" maxlength="256" />
+                        <ValidationMessage For="@(() => formModel.SupplierName)" />
+                    </div>
+
+                    <div class="form-row">
+                        <div class="form-section">
+                            <label class="form-label">Order Date</label>
+                            <InputDate class="form-control" @bind-Value="formModel.OrderDate" />
+                        </div>
+
+                        <div class="form-section">
+                            <label class="form-label">Expected Date</label>
+                            <InputDate class="form-control" @bind-Value="formModel.ExpectedDate" />
+                        </div>
+                    </div>
+
+                    <div class="form-section">
+                        <label class="form-label">Notes</label>
+                        <InputTextArea class="form-control" @bind-Value="formModel.Notes" rows="3" maxlength="1024" />
+                    </div>
+
+                    <div class="items-section">
+                        <div class="items-header">
+                            <h3>Items</h3>
+                            <button type="button" class="btn btn-secondary btn-sm" @onclick="AddItem">
+                                Add Item
+                            </button>
+                        </div>
+
+                        @if (formModel.Items.Any())
+                        {
+                            <div class="items-list">
+                                @for (int i = 0; i < formModel.Items.Count; i++)
+                                {
+                                    var item = formModel.Items[i];
+                                    var index = i;
+                                    <div class="item-row">
+                                        <div class="item-field">
+                                            <label class="form-label-sm">Part</label>
+                                            <select class="form-control-sm" @bind="item.PartId" @bind:after="() => OnPartSelected(index)">
+                                                <option value="0">Select Part...</option>
+                                                @foreach (var part in availableParts)
+                                                {
+                                                    <option value="@part.Id">@part.PartNumber - @part.Brand - @part.Description</option>
+                                                }
+                                            </select>
+                                        </div>
+                                        <div class="item-field">
+                                            <label class="form-label-sm">Quantity</label>
+                                            <InputNumber class="form-control-sm" @bind-Value="item.QuantityOrdered" min="0.01" step="0.01" @bind:after="() => CalculateItemTotal(index)" />
+                                        </div>
+                                        <div class="item-field">
+                                            <label class="form-label-sm">Unit Cost</label>
+                                            <InputNumber class="form-control-sm" @bind-Value="item.UnitCost" min="0" step="0.01" @bind:after="() => CalculateItemTotal(index)" />
+                                        </div>
+                                        <div class="item-field">
+                                            <label class="form-label-sm">Total</label>
+                                            <input type="text" class="form-control-sm" value="@item.TotalCost.ToString("F2")" readonly />
+                                        </div>
+                                        <div class="item-actions">
+                                            <button type="button" class="btn-icon" @onclick="() => RemoveItem(index)">🗑️</button>
+                                        </div>
+                                    </div>
+                                }
+                            </div>
+                            <div class="items-footer">
+                                <div class="total-display">
+                                    <strong>Total: $@formModel.Items.Sum(i => i.TotalCost).ToString("F2")</strong>
+                                </div>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="empty-state-sm">
+                                <p>No items added. Click "Add Item" to add parts to this purchase order.</p>
+                            </div>
+                        }
+                    </div>
+                </div>
+                
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" @onclick="CloseModal">Cancel</button>
+                    <button type="submit" class="btn btn-primary" disabled="@(isSaving || !formModel.Items.Any())">
+                        @(isSaving ? "Creating..." : "Create Purchase Order")
+                    </button>
+                </div>
+            </EditForm>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsVisible { get; set; }
+    [Parameter] public EventCallback<bool> IsVisibleChanged { get; set; }
+    [Parameter] public EventCallback OnPOCreated { get; set; }
+
+    private POFormModel formModel = new();
+    private List<Part> availableParts = new();
+    private bool isSaving = false;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (IsVisible)
+        {
+            formModel = new POFormModel
+            {
+                OrderDate = DateTimeOffset.UtcNow.Date,
+                Items = new List<POItemFormModel>()
+            };
+            availableParts = await InventoryService.GetPartsAsync(isActive: true);
+        }
+    }
+
+    private void AddItem()
+    {
+        formModel.Items.Add(new POItemFormModel());
+    }
+
+    private void RemoveItem(int index)
+    {
+        if (index >= 0 && index < formModel.Items.Count)
+        {
+            formModel.Items.RemoveAt(index);
+        }
+    }
+
+    private void OnPartSelected(int index)
+    {
+        var item = formModel.Items[index];
+        if (item.PartId > 0)
+        {
+            var part = availableParts.FirstOrDefault(p => p.Id == item.PartId);
+            if (part != null)
+            {
+                item.UnitCost = part.Cost;
+                CalculateItemTotal(index);
+            }
+        }
+    }
+
+    private void CalculateItemTotal(int index)
+    {
+        var item = formModel.Items[index];
+        item.TotalCost = (item.QuantityOrdered ?? 0) * item.UnitCost;
+    }
+
+    private async Task HandleSubmit()
+    {
+        isSaving = true;
+        try
+        {
+            var po = new PurchaseOrder
+            {
+                SupplierName = formModel.SupplierName,
+                OrderDate = formModel.OrderDate,
+                ExpectedDate = formModel.ExpectedDate,
+                Notes = string.IsNullOrWhiteSpace(formModel.Notes) ? null : formModel.Notes,
+                Items = formModel.Items.Select(i => new PurchaseOrderItem
+                {
+                    PartId = i.PartId,
+                    QuantityOrdered = i.QuantityOrdered ?? 0,
+                    QuantityReceived = 0,
+                    UnitCost = i.UnitCost,
+                    TotalCost = i.TotalCost
+                }).ToList()
+            };
+
+            await PurchaseOrderService.CreatePurchaseOrderAsync(po);
+            await OnPOCreated.InvokeAsync();
+            await CloseModal();
+        }
+        finally
+        {
+            isSaving = false;
+        }
+    }
+
+    private async Task CloseModal()
+    {
+        IsVisible = false;
+        await IsVisibleChanged.InvokeAsync(false);
+    }
+
+    public class POFormModel
+    {
+        [Required(ErrorMessage = "Supplier name is required")]
+        [MaxLength(256)]
+        public string SupplierName { get; set; } = string.Empty;
+        
+        public DateTimeOffset OrderDate { get; set; }
+        public DateTimeOffset? ExpectedDate { get; set; }
+        public string? Notes { get; set; }
+        
+        public List<POItemFormModel> Items { get; set; } = new();
+    }
+
+    public class POItemFormModel
+    {
+        public long PartId { get; set; }
+        public decimal? QuantityOrdered { get; set; }
+        public decimal UnitCost { get; set; }
+        public decimal TotalCost { get; set; }
+    }
+}
+
+<style>
+.po-modal-content {
+    max-width: 900px;
+    max-height: 90vh;
+    overflow-y: auto;
+}
+
+.items-section {
+    margin-top: 24px;
+    padding-top: 24px;
+    border-top: 2px solid #e5e7eb;
+}
+
+.items-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 16px;
+}
+
+.items-header h3 {
+    font-size: 16px;
+    font-weight: 600;
+    color: #0f172a;
+    margin: 0;
+    font-family: 'Inter', sans-serif;
+}
+
+.items-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.item-row {
+    display: grid;
+    grid-template-columns: 2fr 120px 120px 120px 40px;
+    gap: 12px;
+    align-items: end;
+    padding: 12px;
+    background: #f9fafb;
+    border: 1px solid #e5e7eb;
+    border-radius: 6px;
+}
+
+.item-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.item-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+}
+
+.items-footer {
+    margin-top: 16px;
+    padding-top: 16px;
+    border-top: 1px solid #e5e7eb;
+    display: flex;
+    justify-content: flex-end;
+}
+
+.total-display {
+    font-size: 16px;
+    color: #0f172a;
+}
+
+.form-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+}
+
+.form-section {
+    margin-bottom: 20px;
+}
+
+.form-label {
+    display: block;
+    font-size: 13px;
+    font-weight: 600;
+    color: #0f172a;
+    margin-bottom: 6px;
+    font-family: 'Inter', sans-serif;
+}
+
+.form-label-sm {
+    display: block;
+    font-size: 12px;
+    font-weight: 600;
+    color: #64748b;
+    margin-bottom: 4px;
+    font-family: 'Inter', sans-serif;
+}
+
+.form-control {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid #e5e7eb;
+    border-radius: 6px;
+    font-size: 14px;
+    font-family: 'Inter', sans-serif;
+}
+
+.form-control-sm {
+    width: 100%;
+    padding: 6px 10px;
+    border: 1px solid #e5e7eb;
+    border-radius: 4px;
+    font-size: 13px;
+    font-family: 'Inter', sans-serif;
+}
+
+.empty-state-sm {
+    text-align: center;
+    padding: 24px;
+    color: #64748b;
+    font-size: 13px;
+}
+
+.btn-icon {
+    background: none;
+    border: none;
+    cursor: pointer;
+    padding: 4px;
+    font-size: 14px;
+    color: #64748b;
+}
+
+.btn-icon:hover {
+    color: #dc2626;
+}
+
+.required {
+    color: #dc2626;
+}
+
+.modal-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(0, 0, 0, 0.5);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 10000;
+}
+
+.modal-overlay.modal-visible {
+    display: flex;
+}
+
+.modal-content {
+    background: white;
+    border-radius: 8px;
+    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
+    max-width: 600px;
+    width: 90%;
+    max-height: 90vh;
+    overflow-y: auto;
+}
+
+.modal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 20px 24px;
+    border-bottom: 1px solid #e5e7eb;
+}
+
+.modal-header h2 {
+    font-size: 20px;
+    font-weight: 600;
+    color: #0f172a;
+    margin: 0;
+    font-family: 'Inter', sans-serif;
+}
+
+.modal-close {
+    background: none;
+    border: none;
+    font-size: 24px;
+    color: #64748b;
+    cursor: pointer;
+    padding: 0;
+    width: 32px;
+    height: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+    transition: all 0.2s;
+}
+
+.modal-close:hover {
+    background: #f1f5f9;
+    color: #0f172a;
+}
+
+.modal-body {
+    padding: 24px;
+}
+
+.modal-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 12px;
+    padding: 20px 24px;
+    border-top: 1px solid #e5e7eb;
+}
+
+.btn {
+    padding: 10px 20px;
+    border-radius: 6px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s;
+    font-family: 'Inter', sans-serif;
+    border: none;
+}
+
+.btn-primary {
+    background-color: #2970FE;
+    color: white;
+}
+
+.btn-primary:hover:not(:disabled) {
+    background-color: #1450DC;
+}
+
+.btn-primary:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.btn-secondary {
+    background-color: #f1f5f9;
+    color: #0f172a;
+}
+
+.btn-secondary:hover {
+    background-color: #e5e7eb;
+}
+
+.btn-sm {
+    padding: 6px 12px;
+    font-size: 13px;
+}
+
+.validation-message {
+    color: #dc2626;
+    font-size: 12px;
+    margin-top: 4px;
+    display: block;
+}
+</style>
+

@@ -1,0 +1,812 @@
+@page "/appointment-calendar"
+@rendermode InteractiveServer
+@using CatalystPOS.Data
+@using CatalystPOS.Services
+@using CatalystPOS.Components.Shared
+@inject AppointmentService AppointmentService
+@inject IJSRuntime JSRuntime
+
+<PageTitle>Appointments</PageTitle>
+
+<div class="appointments-page">
+    <div class="appointments-header">
+        <div class="header-left">
+            <h1>Appointments</h1>
+            <div class="date-navigation">
+                <button class="btn-nav" @onclick="NavigatePrevious">
+                    <span>‹</span>
+                </button>
+                <button class="btn-nav" @onclick="NavigateToday">
+                    Today
+                </button>
+                <button class="btn-nav" @onclick="NavigateNext">
+                    <span>›</span>
+                </button>
+                <div class="current-date">
+                    @GetCurrentDateRange()
+                </div>
+            </div>
+        </div>
+        <div class="header-right">
+            <div class="view-selector">
+                <button class="btn-view @(currentView == CalendarView.Day ? "active" : "")" @onclick="() => SetView(CalendarView.Day)">
+                    Day
+                </button>
+                <button class="btn-view @(currentView == CalendarView.Week ? "active" : "")" @onclick="() => SetView(CalendarView.Week)">
+                    Week
+                </button>
+                <button class="btn-view @(currentView == CalendarView.Month ? "active" : "")" @onclick="() => SetView(CalendarView.Month)">
+                    Month
+                </button>
+            </div>
+            <div class="search-box">
+                <input type="text" 
+                       class="search-input" 
+                       placeholder="Search appointments..."
+                       @bind="searchText"
+                       @bind:event="oninput" />
+                <span class="search-icon">🔍</span>
+            </div>
+            <button class="btn-create" @onclick="ShowCreateModal">
+                + Create
+            </button>
+        </div>
+    </div>
+
+        <NewAppointmentModal @bind-IsVisible="showCreateModal" 
+                            InitialDate="currentDate"
+                            InitialTime="@(currentView == CalendarView.Day ? DateTime.Now.ToString("HH:mm") : null)"
+                            OnAppointmentCreated="OnAppointmentCreated" />
+        
+        <AppointmentDetailModal @bind-IsVisible="showDetailModal"
+                               Appointment="selectedAppointment"
+                               OnAppointmentUpdated="OnAppointmentUpdated"
+                               OnAppointmentDeleted="OnAppointmentDeleted" />
+
+    <div class="calendar-container">
+        @if (currentView == CalendarView.Day)
+        {
+            <div class="day-view">
+                <div class="time-column">
+                    @for (int hour = 0; hour < 24; hour++)
+                    {
+                        <div class="time-slot">
+                            <span class="time-label">@FormatHour(hour)</span>
+                        </div>
+                    }
+                </div>
+                <div class="day-column">
+                    <div class="day-header">
+                        <div class="day-name">@currentDate.ToString("dddd")</div>
+                        <div class="day-number">@currentDate.Day</div>
+                    </div>
+                    <div class="day-events">
+                        @foreach (var appointment in GetDayAppointments(currentDate))
+                        {
+                            var dayStart = currentDate.Date;
+                            var dayEnd = currentDate.Date.AddDays(1);
+                            var dayStartOffset = new DateTimeOffset(dayStart, TimeZoneInfo.Local.GetUtcOffset(dayStart));
+                            var dayEndOffset = new DateTimeOffset(dayEnd, TimeZoneInfo.Local.GetUtcOffset(dayEnd));
+                            
+                            // Calculate the actual start and end for this day
+                            var eventStart = appointment.StartDateTime > dayStartOffset ? appointment.StartDateTime : dayStartOffset;
+                            var eventEnd = appointment.EndDateTime < dayEndOffset ? appointment.EndDateTime : dayEndOffset;
+                            
+                            <div class="appointment-event" 
+                                 style="top: @(GetTimePosition(eventStart))px; height: @(GetDurationHeightForDay(eventStart, eventEnd))px;"
+                                 @onclick="() => SelectAppointment(appointment)">
+                                <div class="event-time">@eventStart.ToString("h:mm tt")@(appointment.EndDateTime.Date > appointment.StartDateTime.Date ? " - " + eventEnd.ToString("h:mm tt") : "")</div>
+                                @if (appointment.Customer != null)
+                                {
+                                    <div class="event-title">@appointment.Customer.FirstName @appointment.Customer.LastName</div>
+                                }
+                                @if (appointment.Vehicle != null)
+                                {
+                                    <div class="event-customer">@appointment.Vehicle.Year @appointment.Vehicle.Make @appointment.Vehicle.Model</div>
+                                }
+                            </div>
+                        }
+                    </div>
+                </div>
+            </div>
+        }
+        else if (currentView == CalendarView.Week)
+        {
+            <div class="week-view">
+                <div class="time-column">
+                    @for (int hour = 0; hour < 24; hour++)
+                    {
+                        <div class="time-slot">
+                            <span class="time-label">@FormatHour(hour)</span>
+                        </div>
+                    }
+                </div>
+                <div class="week-columns">
+                    @foreach (var day in GetWeekDays())
+                    {
+                        <div class="week-day-column @(day.Date == DateTime.Today ? "today" : "")">
+                            <div class="day-header">
+                                <div class="day-name">@day.ToString("ddd")</div>
+                                <div class="day-number">@day.Day</div>
+                            </div>
+                            <div class="day-events">
+                                @foreach (var appointment in GetDayAppointments(day))
+                                {
+                                    var dayStart = day.Date;
+                                    var dayEnd = day.Date.AddDays(1);
+                                    var dayStartOffset = new DateTimeOffset(dayStart, TimeZoneInfo.Local.GetUtcOffset(dayStart));
+                                    var dayEndOffset = new DateTimeOffset(dayEnd, TimeZoneInfo.Local.GetUtcOffset(dayEnd));
+                                    
+                                    // Calculate the actual start and end for this day
+                                    var eventStart = appointment.StartDateTime > dayStartOffset ? appointment.StartDateTime : dayStartOffset;
+                                    var eventEnd = appointment.EndDateTime < dayEndOffset ? appointment.EndDateTime : dayEndOffset;
+                                    
+                                    <div class="appointment-event" 
+                                         style="top: @(GetTimePosition(eventStart))px; height: @(GetDurationHeightForDay(eventStart, eventEnd))px;"
+                                         @onclick="() => SelectAppointment(appointment)">
+                                        <div class="event-time">@eventStart.ToString("h:mm tt")@(appointment.EndDateTime.Date > appointment.StartDateTime.Date ? " - " + eventEnd.ToString("h:mm tt") : "")</div>
+                                        @if (appointment.Customer != null)
+                                        {
+                                            <div class="event-title">@appointment.Customer.FirstName @appointment.Customer.LastName</div>
+                                        }
+                                        @if (appointment.Vehicle != null)
+                                        {
+                                            <div class="event-customer">@appointment.Vehicle.Year @appointment.Vehicle.Make @appointment.Vehicle.Model</div>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                        </div>
+                    }
+                </div>
+            </div>
+        }
+        else
+        {
+            <div class="month-view">
+                <div class="month-header">
+                    @foreach (var dayName in new[] { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" })
+                    {
+                        <div class="month-day-header">@dayName</div>
+                    }
+                </div>
+                <div class="month-grid">
+                    @foreach (var day in GetMonthDays())
+                    {
+                        <div class="month-day @(day.Date == DateTime.Today ? "today" : "") @(day.Month != currentDate.Month ? "other-month" : "")">
+                            <div class="day-number">@day.Day</div>
+                            <div class="day-events">
+                                @foreach (var appointment in GetDayAppointments(day))
+                                {
+                                    var isStartDay = appointment.StartDateTime.Date == day.Date;
+                                    var isEndDay = appointment.EndDateTime.Date == day.Date;
+                                    var isMultiDay = appointment.EndDateTime.Date > appointment.StartDateTime.Date;
+                                    
+                                    <div class="month-event @(isMultiDay ? "multi-day" : "") @(isStartDay && isMultiDay ? "multi-day-start" : "") @(isEndDay && isMultiDay ? "multi-day-end" : "")" 
+                                         @onclick="() => SelectAppointment(appointment)">
+                                        @if (isStartDay)
+                                        {
+                                            <span class="event-time-small">@appointment.StartDateTime.ToString("h:mm")</span>
+                                        }
+                                        @if (appointment.Customer != null)
+                                        {
+                                            <span class="event-title-small">@appointment.Customer.FirstName @appointment.Customer.LastName</span>
+                                        }
+                                        @if (appointment.Vehicle != null)
+                                        {
+                                            <span class="event-vehicle-small"> - @appointment.Vehicle.Year @appointment.Vehicle.Make @appointment.Vehicle.Model</span>
+                                        }
+                                        @if (isMultiDay && !isStartDay)
+                                        {
+                                            <span class="event-continued">(continued)</span>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                        </div>
+                    }
+                </div>
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    private enum CalendarView { Day, Week, Month }
+    
+    private CalendarView currentView = CalendarView.Day;
+    private DateTime currentDate = DateTime.Today;
+    private List<Appointment> appointments = new();
+    private string searchText = string.Empty;
+    private Appointment? selectedAppointment;
+    private bool showCreateModal = false;
+    private bool showDetailModal = false;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAppointmentsAsync();
+    }
+
+    private async Task LoadAppointmentsAsync()
+    {
+        var viewStartDate = GetViewStartDate();
+        var viewEndDate = GetViewEndDate();
+        
+        // For month view, we need to load appointments that might span into the view
+        // For week/day views, we can be more precise
+        DateTimeOffset? loadStartDate = viewStartDate;
+        DateTimeOffset? loadEndDate = viewEndDate;
+        
+        if (currentView == CalendarView.Month)
+        {
+            // Load a bit more to catch appointments that start before but end during the month
+            loadStartDate = viewStartDate?.AddDays(-7); // One week before
+            loadEndDate = viewEndDate?.AddDays(7); // One week after
+        }
+        
+        var allAppointments = await AppointmentService.GetAppointmentsAsync(loadStartDate, loadEndDate);
+        
+        // Filter to only appointments that overlap with the view
+        appointments = allAppointments.Where(a => 
+            a.StartDateTime < (viewEndDate ?? DateTimeOffset.MaxValue) && 
+            a.EndDateTime > (viewStartDate ?? DateTimeOffset.MinValue)
+        ).ToList();
+    }
+
+    private DateTimeOffset? GetViewStartDate()
+    {
+        var localTime = TimeZoneInfo.Local;
+        return currentView switch
+        {
+            CalendarView.Day => new DateTimeOffset(currentDate.Date, localTime.GetUtcOffset(currentDate)),
+            CalendarView.Week => new DateTimeOffset(GetWeekStart(currentDate), localTime.GetUtcOffset(GetWeekStart(currentDate))),
+            CalendarView.Month => new DateTimeOffset(new DateTime(currentDate.Year, currentDate.Month, 1), localTime.GetUtcOffset(new DateTime(currentDate.Year, currentDate.Month, 1))),
+            _ => null
+        };
+    }
+
+    private DateTimeOffset? GetViewEndDate()
+    {
+        var localTime = TimeZoneInfo.Local;
+        return currentView switch
+        {
+            CalendarView.Day => new DateTimeOffset(currentDate.Date.AddDays(1), localTime.GetUtcOffset(currentDate.AddDays(1))),
+            CalendarView.Week => new DateTimeOffset(GetWeekStart(currentDate).AddDays(7), localTime.GetUtcOffset(GetWeekStart(currentDate).AddDays(7))),
+            CalendarView.Month => new DateTimeOffset(new DateTime(currentDate.Year, currentDate.Month, 1).AddMonths(1), localTime.GetUtcOffset(new DateTime(currentDate.Year, currentDate.Month, 1).AddMonths(1))),
+            _ => null
+        };
+    }
+
+    private DateTime GetWeekStart(DateTime date)
+    {
+        var diff = (7 + (date.DayOfWeek - DayOfWeek.Sunday)) % 7;
+        return date.AddDays(-1 * diff).Date;
+    }
+
+    private List<DateTime> GetWeekDays()
+    {
+        var start = GetWeekStart(currentDate);
+        return Enumerable.Range(0, 7).Select(i => start.AddDays(i)).ToList();
+    }
+
+    private List<DateTime> GetMonthDays()
+    {
+        var firstDay = new DateTime(currentDate.Year, currentDate.Month, 1);
+        var lastDay = firstDay.AddMonths(1).AddDays(-1);
+        
+        // Start from the Sunday of the week containing the first day
+        var startDate = firstDay.AddDays(-(int)firstDay.DayOfWeek);
+        
+        // End on the Saturday of the week containing the last day
+        var endDate = lastDay.AddDays(6 - (int)lastDay.DayOfWeek);
+        
+        var days = new List<DateTime>();
+        var date = startDate;
+        while (date <= endDate)
+        {
+            days.Add(date);
+            date = date.AddDays(1);
+        }
+        
+        return days;
+    }
+
+    private List<Appointment> GetDayAppointments(DateTime day)
+    {
+        var dayStart = day.Date;
+        var dayEnd = day.Date.AddDays(1);
+        var dayStartOffset = new DateTimeOffset(dayStart, TimeZoneInfo.Local.GetUtcOffset(dayStart));
+        var dayEndOffset = new DateTimeOffset(dayEnd, TimeZoneInfo.Local.GetUtcOffset(dayEnd));
+        
+        // Show appointment if it overlaps with this day (starts before day ends AND ends after day starts)
+        var filtered = appointments.Where(a => 
+            a.StartDateTime < dayEndOffset && 
+            a.EndDateTime > dayStartOffset &&
+            (string.IsNullOrWhiteSpace(searchText) || 
+             a.Description.Contains(searchText, StringComparison.OrdinalIgnoreCase) ||
+             (a.Customer != null && (a.Customer.FirstName.Contains(searchText, StringComparison.OrdinalIgnoreCase) ||
+                                     a.Customer.LastName.Contains(searchText, StringComparison.OrdinalIgnoreCase))))
+        ).ToList();
+        
+        return filtered;
+    }
+
+    private double GetTimePosition(DateTimeOffset startDateTime)
+    {
+        var hour = startDateTime.Hour;
+        var minute = startDateTime.Minute;
+        return (hour * 60 + minute) * 2; // 2px per minute
+    }
+
+    private double GetDurationHeight(Appointment appointment)
+    {
+        var duration = appointment.EndDateTime - appointment.StartDateTime;
+        if (duration.TotalMinutes <= 0)
+        {
+            duration = TimeSpan.FromHours(1); // Default 1 hour
+        }
+        return Math.Max(duration.TotalMinutes * 2, 40); // Minimum 40px
+    }
+
+    private double GetDurationHeightForDay(DateTimeOffset start, DateTimeOffset end)
+    {
+        var duration = end - start;
+        if (duration.TotalMinutes <= 0)
+        {
+            duration = TimeSpan.FromHours(1); // Default 1 hour
+        }
+        return Math.Max(duration.TotalMinutes * 2, 40); // Minimum 40px
+    }
+
+    private string FormatHour(int hour)
+    {
+        if (hour == 0) return "12 AM";
+        if (hour < 12) return $"{hour} AM";
+        if (hour == 12) return "12 PM";
+        return $"{hour - 12} PM";
+    }
+
+    private string GetCurrentDateRange()
+    {
+        return currentView switch
+        {
+            CalendarView.Day => currentDate.ToString("MMMM d, yyyy"),
+            CalendarView.Week => $"{GetWeekStart(currentDate):MMM d} - {GetWeekStart(currentDate).AddDays(6):MMM d, yyyy}",
+            CalendarView.Month => currentDate.ToString("MMMM yyyy"),
+            _ => currentDate.ToString("MMMM d, yyyy")
+        };
+    }
+
+    private void SetView(CalendarView view)
+    {
+        currentView = view;
+        _ = LoadAppointmentsAsync();
+    }
+
+    private void NavigatePrevious()
+    {
+        currentDate = currentView switch
+        {
+            CalendarView.Day => currentDate.AddDays(-1),
+            CalendarView.Week => currentDate.AddDays(-7),
+            CalendarView.Month => currentDate.AddMonths(-1),
+            _ => currentDate
+        };
+        _ = LoadAppointmentsAsync();
+    }
+
+    private void NavigateToday()
+    {
+        currentDate = DateTime.Today;
+        _ = LoadAppointmentsAsync();
+    }
+
+    private void NavigateNext()
+    {
+        currentDate = currentView switch
+        {
+            CalendarView.Day => currentDate.AddDays(1),
+            CalendarView.Week => currentDate.AddDays(7),
+            CalendarView.Month => currentDate.AddMonths(1),
+            _ => currentDate
+        };
+        _ = LoadAppointmentsAsync();
+    }
+
+    private void SelectAppointment(Appointment appointment)
+    {
+        selectedAppointment = appointment;
+        showDetailModal = true;
+        StateHasChanged();
+    }
+
+    private void ShowCreateModal()
+    {
+        showCreateModal = true;
+    }
+
+    private async Task OnAppointmentCreated(Appointment appointment)
+    {
+        await LoadAppointmentsAsync();
+        showCreateModal = false;
+        StateHasChanged();
+    }
+
+    private async Task OnAppointmentUpdated(Appointment appointment)
+    {
+        await LoadAppointmentsAsync();
+        StateHasChanged();
+    }
+
+    private async Task OnAppointmentDeleted(Appointment appointment)
+    {
+        await LoadAppointmentsAsync();
+        showDetailModal = false;
+        selectedAppointment = null;
+        StateHasChanged();
+    }
+}
+
+<style>
+    .appointments-page {
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        background: #f8f9fa;
+    }
+
+    .appointments-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 16px 24px;
+        background: white;
+        border-bottom: 1px solid #e5e7eb;
+    }
+
+    .header-left {
+        display: flex;
+        align-items: center;
+        gap: 24px;
+    }
+
+    .header-left h1 {
+        margin: 0;
+        font-size: 22px;
+        font-weight: 400;
+        color: #3c4043;
+    }
+
+    .date-navigation {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+
+    .btn-nav {
+        padding: 8px 12px;
+        border: 1px solid #dadce0;
+        background: white;
+        border-radius: 4px;
+        cursor: pointer;
+        font-size: 14px;
+        color: #5f6368;
+        transition: all 0.2s;
+    }
+
+    .btn-nav:hover {
+        background: #f8f9fa;
+    }
+
+    .btn-nav span {
+        font-size: 20px;
+        line-height: 1;
+    }
+
+    .current-date {
+        padding: 0 16px;
+        font-size: 14px;
+        font-weight: 500;
+        color: #3c4043;
+    }
+
+    .header-right {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+    }
+
+    .view-selector {
+        display: flex;
+        border: 1px solid #dadce0;
+        border-radius: 4px;
+        overflow: hidden;
+    }
+
+    .btn-view {
+        padding: 8px 16px;
+        border: none;
+        background: white;
+        cursor: pointer;
+        font-size: 14px;
+        color: #5f6368;
+        transition: all 0.2s;
+        border-right: 1px solid #dadce0;
+    }
+
+    .btn-view:last-child {
+        border-right: none;
+    }
+
+    .btn-view:hover {
+        background: #f8f9fa;
+    }
+
+    .btn-view.active {
+        background: #1a73e8;
+        color: white;
+    }
+
+    .search-box {
+        position: relative;
+    }
+
+    .search-input {
+        padding: 8px 40px 8px 12px;
+        border: 1px solid #dadce0;
+        border-radius: 4px;
+        font-size: 14px;
+        width: 200px;
+    }
+
+    .search-input:focus {
+        outline: none;
+        border-color: #1a73e8;
+    }
+
+    .search-icon {
+        position: absolute;
+        right: 12px;
+        top: 50%;
+        transform: translateY(-50%);
+        color: #5f6368;
+        pointer-events: none;
+    }
+
+    .btn-create {
+        padding: 8px 24px;
+        background: #1a73e8;
+        color: white;
+        border: none;
+        border-radius: 4px;
+        font-size: 14px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: all 0.2s;
+    }
+
+    .btn-create:hover {
+        background: #1557b0;
+    }
+
+    .calendar-container {
+        flex: 1;
+        overflow: auto;
+        background: white;
+    }
+
+    .day-view, .week-view {
+        display: flex;
+        height: 100%;
+    }
+
+    .time-column {
+        width: 80px;
+        border-right: 1px solid #e5e7eb;
+        padding-top: 60px;
+    }
+
+    .time-slot {
+        height: 60px;
+        border-top: 1px solid #e5e7eb;
+        position: relative;
+    }
+
+    .time-label {
+        position: absolute;
+        top: -10px;
+        right: 8px;
+        font-size: 12px;
+        color: #70757a;
+    }
+
+    .day-column {
+        flex: 1;
+        border-right: 1px solid #e5e7eb;
+    }
+
+    .day-header {
+        padding: 12px 16px;
+        border-bottom: 1px solid #e5e7eb;
+        background: #f8f9fa;
+    }
+
+    .day-name {
+        font-size: 14px;
+        color: #70757a;
+    }
+
+    .day-number {
+        font-size: 36px;
+        font-weight: 400;
+        color: #3c4043;
+        line-height: 1;
+    }
+
+    .day-events {
+        position: relative;
+        min-height: 1440px;
+    }
+
+    .appointment-event {
+        position: absolute;
+        left: 8px;
+        right: 8px;
+        background: #1a73e8;
+        color: white;
+        border-radius: 4px;
+        padding: 8px;
+        cursor: pointer;
+        font-size: 13px;
+        box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+        overflow: hidden;
+    }
+
+    .appointment-event:hover {
+        box-shadow: 0 2px 6px rgba(0,0,0,0.3);
+    }
+
+    .event-time {
+        font-weight: 500;
+        margin-bottom: 4px;
+    }
+
+    .event-title {
+        font-weight: 500;
+        margin-bottom: 2px;
+    }
+
+    .event-customer {
+        font-size: 12px;
+        opacity: 0.9;
+    }
+
+    .week-columns {
+        display: flex;
+        flex: 1;
+    }
+
+    .week-day-column {
+        flex: 1;
+        border-right: 1px solid #e5e7eb;
+    }
+
+    .week-day-column.today {
+        background: #fef7e0;
+    }
+
+    .month-view {
+        padding: 16px;
+    }
+
+    .month-header {
+        display: grid;
+        grid-template-columns: repeat(7, 1fr);
+        border-bottom: 1px solid #e5e7eb;
+        padding-bottom: 8px;
+    }
+
+    .month-day-header {
+        text-align: center;
+        font-size: 11px;
+        font-weight: 500;
+        color: #70757a;
+        padding: 8px;
+    }
+
+    .month-grid {
+        display: grid;
+        grid-template-columns: repeat(7, 1fr);
+        grid-auto-rows: 1fr;
+        height: calc(100vh - 200px);
+    }
+
+    .month-day {
+        min-height: 0;
+        border: 1px solid #e5e7eb;
+        padding: 4px 6px;
+        background: white;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+    }
+
+    .month-day.today {
+        background: #fef7e0;
+    }
+
+    .month-day.other-month {
+        background: #f8f9fa;
+        color: #9aa0a6;
+    }
+
+    .month-day .day-number {
+        font-size: 12px;
+        font-weight: 500;
+        margin-bottom: 2px;
+        color: #3c4043;
+        flex-shrink: 0;
+    }
+
+    .month-day.other-month .day-number {
+        color: #9aa0a6;
+    }
+
+    .month-day .day-events {
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+        flex: 1;
+        overflow-y: auto;
+        min-height: 0;
+    }
+
+    .month-event {
+        background: #1a73e8;
+        color: white;
+        border-radius: 2px;
+        padding: 1px 3px;
+        font-size: 10px;
+        cursor: pointer;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        line-height: 1.2;
+        flex-shrink: 0;
+    }
+
+    .event-time-small {
+        font-weight: 500;
+        margin-right: 4px;
+    }
+
+    .event-title-small {
+        opacity: 0.9;
+    }
+
+    .event-vehicle-small {
+        opacity: 0.8;
+        font-size: 9px;
+    }
+
+    .month-event.multi-day {
+        background-color: #e8f0fe;
+        border-left: 3px solid #1a73e8;
+    }
+
+    .month-event.multi-day-start {
+        border-top-left-radius: 4px;
+        border-bottom-left-radius: 4px;
+    }
+
+    .month-event.multi-day-end {
+        border-top-right-radius: 4px;
+        border-bottom-right-radius: 4px;
+    }
+
+    .event-continued {
+        font-size: 9px;
+        opacity: 0.7;
+        font-style: italic;
+    }
+</style>

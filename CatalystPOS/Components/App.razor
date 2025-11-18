@@ -1,0 +1,71 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+    <meta http-equiv="Pragma" content="no-cache" />
+    <meta http-equiv="Expires" content="0" />
+    <base href="/" />
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="@Assets["lib/bootstrap/dist/css/bootstrap.min.css"]" />
+    <link rel="stylesheet" href="@Assets["app.css"]" />
+    <link rel="stylesheet" href="@Assets["CatalystPOS.styles.css"]" />
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+    <ImportMap />
+    <link rel="icon" type="image/png" href="favicon.png" />
+    <HeadOutlet />
+</head>
+
+<body>
+    <Routes />
+    <script src="_framework/blazor.web.js"></script>
+    <script>
+        // Clear any cached auth data and force cache refresh in development
+        if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+            // Unregister any service workers
+            if ('serviceWorker' in navigator) {
+                navigator.serviceWorker.getRegistrations().then(function(registrations) {
+                    for(var i = 0; i < registrations.length; i++) {
+                        registrations[i].unregister();
+                    }
+                });
+            }
+            
+            // Clear problematic cookies including old antiforgery cookies
+            document.cookie.split(";").forEach(function(c) {
+                var cookieName = c.split("=")[0].trim();
+                if (cookieName.includes('.AspNetCore.Cookies') || 
+                    cookieName.includes('.AspNetCore.Identity') ||
+                    cookieName.includes('.AspNetCore.Antiforgery') ||
+                    cookieName.includes('auth') || 
+                    cookieName.includes('Auth')) {
+                    // Delete cookie for current path
+                    document.cookie = cookieName + "=;expires=Thu, 01 Jan 1970 00:00:00 UTC;path=/;";
+                    // Also try with domain
+                    document.cookie = cookieName + "=;expires=Thu, 01 Jan 1970 00:00:00 UTC;path=/;domain=localhost;";
+                    document.cookie = cookieName + "=;expires=Thu, 01 Jan 1970 00:00:00 UTC;path=/;domain=.localhost;";
+                }
+            });
+            
+            // Force cache refresh by adding timestamp to prevent cached 403s
+            if (window.performance && window.performance.navigation) {
+                if (window.performance.navigation.type === 1) { // Reload
+                    // Clear HTTP cache for this page
+                    if ('caches' in window) {
+                        caches.keys().then(function(names) {
+                            for (let name of names) {
+                                caches.delete(name);
+                            }
+                        });
+                    }
+                }
+            }
+        }
+    </script>
+</body>
+
+</html>

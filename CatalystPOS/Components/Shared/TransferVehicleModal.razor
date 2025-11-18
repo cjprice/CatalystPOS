@@ -1,0 +1,408 @@
+@using CatalystPOS.Data
+@using CatalystPOS.Services
+@inject VehicleService VehicleService
+@inject CustomerService CustomerService
+@inject IJSRuntime JSRuntime
+
+@if (IsVisible && Vehicle != null)
+{
+<div class="modal-overlay modal-visible" @onclick="CloseModal">
+    <div class="modal-content" @onclick:stopPropagation="true">
+        <div class="modal-header">
+            <h2>Transfer Vehicle</h2>
+            <button class="modal-close" @onclick="CloseModal">×</button>
+        </div>
+        
+        <div class="modal-body">
+            <div class="info-section">
+                <p class="info-text">Transfer <strong>@GetVehicleDisplay(Vehicle)</strong> to another customer.</p>
+            </div>
+
+            <div class="form-section">
+                <label class="form-label">Search Customer</label>
+                <div class="search-input-group">
+                    <input type="text" 
+                           class="form-control search-input" 
+                           placeholder="Search by name, phone, or email"
+                           @bind="customerSearchText"
+                           @bind:event="oninput"
+                           @onkeyup="OnCustomerSearchKeyup" />
+                    <span class="search-icon">🔍</span>
+                </div>
+                @if (filteredCustomers.Any() && customerSearchText.Length > 0)
+                {
+                    <div class="search-results">
+                        @foreach (var customer in filteredCustomers.Take(10))
+                        {
+                            <div class="search-result-item" @onclick="() => SelectCustomer(customer)">
+                                <div>@customer.FirstName @customer.LastName</div>
+                                @if (!string.IsNullOrEmpty(customer.Phone))
+                                {
+                                    <div class="search-result-meta">@customer.Phone</div>
+                                }
+                                @if (!string.IsNullOrEmpty(customer.Email))
+                                {
+                                    <div class="search-result-meta">@customer.Email</div>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+                @if (selectedCustomer != null)
+                {
+                    <div class="selected-customer">
+                        <strong>Selected:</strong> @selectedCustomer.FirstName @selectedCustomer.LastName
+                        <button class="btn-clear" @onclick="ClearSelection">×</button>
+                    </div>
+                }
+            </div>
+        </div>
+
+        <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" @onclick="CloseModal">Cancel</button>
+            <button type="button" class="btn btn-primary" @onclick="HandleTransfer" disabled="@(selectedCustomer == null || isTransferring)">
+                @(isTransferring ? "Transferring..." : "Transfer Vehicle")
+            </button>
+        </div>
+    </div>
+</div>
+}
+
+@code {
+    [Parameter] public bool IsVisible { get; set; }
+    [Parameter] public EventCallback<bool> IsVisibleChanged { get; set; }
+    [Parameter] public Vehicle? Vehicle { get; set; }
+    [Parameter] public EventCallback OnVehicleTransferred { get; set; }
+
+    private List<Customer> customers = new();
+    private List<Customer> filteredCustomers = new();
+    private Customer? selectedCustomer = null;
+    private string customerSearchText = string.Empty;
+    private bool isTransferring = false;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (IsVisible)
+        {
+            customers = await CustomerService.GetAllAsync();
+            filteredCustomers.Clear();
+            customerSearchText = string.Empty;
+            selectedCustomer = null;
+        }
+    }
+
+    private string GetVehicleDisplay(Vehicle v)
+    {
+        var parts = new List<string>();
+        if (v.Year.HasValue) parts.Add(v.Year.Value.ToString());
+        if (!string.IsNullOrEmpty(v.Make)) parts.Add(v.Make);
+        if (!string.IsNullOrEmpty(v.Model)) parts.Add(v.Model);
+        if (!string.IsNullOrEmpty(v.Trim)) parts.Add(v.Trim);
+        return parts.Any() ? string.Join(" ", parts) : $"Vehicle #{v.Id}";
+    }
+
+    private void OnCustomerSearchKeyup(KeyboardEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(customerSearchText))
+        {
+            filteredCustomers.Clear();
+            StateHasChanged();
+            return;
+        }
+
+        var searchLower = customerSearchText.ToLower();
+        filteredCustomers = customers.Where(c =>
+            (c.FirstName ?? "").ToLower().Contains(searchLower) ||
+            (c.LastName ?? "").ToLower().Contains(searchLower) ||
+            (c.Phone ?? "").ToLower().Contains(searchLower) ||
+            (c.Email ?? "").ToLower().Contains(searchLower)
+        ).ToList();
+        StateHasChanged();
+    }
+
+    private void SelectCustomer(Customer customer)
+    {
+        selectedCustomer = customer;
+        customerSearchText = $"{customer.FirstName} {customer.LastName}";
+        filteredCustomers.Clear();
+        StateHasChanged();
+    }
+
+    private void ClearSelection()
+    {
+        selectedCustomer = null;
+        customerSearchText = string.Empty;
+        filteredCustomers.Clear();
+        StateHasChanged();
+    }
+
+    private async Task HandleTransfer()
+    {
+        if (selectedCustomer == null || Vehicle == null || isTransferring)
+        {
+            return;
+        }
+
+        var confirmed = await JSRuntime.InvokeAsync<bool>("confirm", 
+            $"Are you sure you want to transfer this vehicle to {selectedCustomer.FirstName} {selectedCustomer.LastName}?");
+        
+        if (!confirmed)
+        {
+            return;
+        }
+
+        isTransferring = true;
+        try
+        {
+            Vehicle.CustomerId = selectedCustomer.Id;
+            await VehicleService.UpdateAsync(Vehicle);
+            
+            await OnVehicleTransferred.InvokeAsync();
+            await IsVisibleChanged.InvokeAsync(false);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error transferring vehicle: {ex.Message}");
+            await JSRuntime.InvokeVoidAsync("alert", $"Error transferring vehicle: {ex.Message}");
+        }
+        finally
+        {
+            isTransferring = false;
+        }
+    }
+
+    private async Task CloseModal()
+    {
+        selectedCustomer = null;
+        customerSearchText = string.Empty;
+        filteredCustomers.Clear();
+        await IsVisibleChanged.InvokeAsync(false);
+    }
+}
+
+<style>
+    .modal-overlay {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        background-color: rgba(0, 0, 0, 0.5);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        z-index: 2000;
+    }
+
+    .modal-visible {
+        display: flex;
+    }
+
+    .modal-content {
+        background: white;
+        border-radius: 8px;
+        width: 90%;
+        max-width: 500px;
+        box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+    }
+
+    .modal-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 20px 24px;
+        border-bottom: 1px solid #e5e7eb;
+    }
+
+    .modal-header h2 {
+        margin: 0;
+        font-size: 24px;
+        font-weight: 600;
+        color: #0f172a;
+    }
+
+    .modal-close {
+        background: none;
+        border: none;
+        font-size: 28px;
+        color: #94a3b8;
+        cursor: pointer;
+        padding: 0;
+        width: 32px;
+        height: 32px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 4px;
+        transition: all 0.2s;
+    }
+
+    .modal-close:hover {
+        background-color: #f1f5f9;
+        color: #0f172a;
+    }
+
+    .modal-body {
+        padding: 24px;
+    }
+
+    .info-section {
+        margin-bottom: 24px;
+        padding: 16px;
+        background: #eff6ff;
+        border-radius: 6px;
+        border-left: 4px solid #4a9eff;
+    }
+
+    .info-text {
+        margin: 0;
+        color: #1e40af;
+        font-size: 14px;
+    }
+
+    .form-section {
+        margin-bottom: 20px;
+        position: relative;
+    }
+
+    .form-label {
+        display: block;
+        margin-bottom: 8px;
+        font-weight: 500;
+        color: #0f172a;
+        font-size: 14px;
+    }
+
+    .search-input-group {
+        position: relative;
+    }
+
+    .search-input {
+        width: 100%;
+        padding: 10px 40px 10px 12px;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        font-size: 14px;
+        transition: all 0.2s;
+    }
+
+    .search-input:focus {
+        outline: none;
+        border-color: #2970FE;
+        box-shadow: 0 0 0 3px rgba(41, 112, 254, 0.1);
+    }
+
+    .search-icon {
+        position: absolute;
+        right: 12px;
+        top: 50%;
+        transform: translateY(-50%);
+        color: #94a3b8;
+        pointer-events: none;
+    }
+
+    .search-results {
+        margin-top: 8px;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        max-height: 200px;
+        overflow-y: auto;
+        background: white;
+    }
+
+    .search-result-item {
+        padding: 12px;
+        cursor: pointer;
+        border-bottom: 1px solid #f1f5f9;
+        transition: background 0.2s;
+    }
+
+    .search-result-item:hover {
+        background: #f8fafc;
+    }
+
+    .search-result-item:last-child {
+        border-bottom: none;
+    }
+
+    .search-result-meta {
+        font-size: 12px;
+        color: #64748b;
+        margin-top: 4px;
+    }
+
+    .selected-customer {
+        margin-top: 12px;
+        padding: 12px;
+        background: #f0f9ff;
+        border: 1px solid #bae6fd;
+        border-radius: 6px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+    }
+
+    .btn-clear {
+        background: none;
+        border: none;
+        color: #64748b;
+        cursor: pointer;
+        font-size: 20px;
+        padding: 0;
+        width: 24px;
+        height: 24px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 4px;
+    }
+
+    .btn-clear:hover {
+        background: #e5e7eb;
+        color: #1e293b;
+    }
+
+    .modal-footer {
+        display: flex;
+        justify-content: flex-end;
+        gap: 12px;
+        padding: 20px 24px;
+        border-top: 1px solid #e5e7eb;
+    }
+
+    .btn {
+        padding: 8.5px 17px;
+        border-radius: 6px;
+        font-size: 11.9px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: all 0.2s;
+        border: none;
+    }
+
+    .btn-primary {
+        background-color: #2970FE;
+        color: white;
+        padding: 8.5px 17px;
+        font-size: 11.9px;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+        background-color: #1450DC;
+    }
+
+    .btn-primary:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+    }
+
+    .btn-secondary {
+        background-color: #f1f5f9;
+        color: #0f172a;
+    }
+
+    .btn-secondary:hover {
+        background-color: #e5e7eb;
+    }
+</style>
+

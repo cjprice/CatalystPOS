@@ -1,0 +1,376 @@
+@page "/technician-board"
+@rendermode InteractiveServer
+@using CatalystPOS.Data
+@using CatalystPOS.Services
+@using CatalystPOS.Components.Shared
+@inject RepairOrderService RepairOrderService
+@inject EmployeeService EmployeeService
+@inject IJSRuntime JSRuntime
+
+<PageTitle>Dispatch</PageTitle>
+
+<div class="tech-board">
+    <div class="tech-board-header">
+        <h1>Dispatch</h1>
+        <div class="tech-board-controls">
+            <div class="search-container">
+                <input type="text" class="search-input" placeholder="Search by customer name or RO" @bind="searchText" @bind:event="oninput" />
+                <span class="search-icon">🔍</span>
+            </div>
+            <div class="display-options">
+                <button class="display-btn @(displayMode == "list" ? "active" : "")" @onclick="SetDisplayModeList">List</button>
+                <button class="display-btn @(displayMode == "flow" ? "active" : "")" @onclick="SetDisplayModeFlow">Flow</button>
+            </div>
+            <button class="filter-btn">Filter</button>
+        </div>
+    </div>
+    
+    <div class="tech-board-content">
+        @if (displayMode == "flow")
+        {
+            <div class="kanban-board">
+                <div class="kanban-column">
+                    <h5 class="column-header">UNASSIGNED</h5>
+                    <div class="swimlane @(dragOverColumn == "unassigned" ? "drag-over" : "")"
+                         @ondragover:preventDefault="true"
+                         @ondragover="HandleDragOver"
+                         @ondragleave="HandleDragLeave"
+                         @ondrop:preventDefault="true"
+                         @ondrop="@(() => HandleDrop(null))"
+                         data-column-id="unassigned">
+                        @foreach (var ro in GetFilteredRosByTechnician(null))
+                        {
+                            <RoCard RepairOrder="ro" OnDragStart="HandleCardDragStart" />
+                        }
+                    </div>
+                </div>
+                @foreach (var technician in technicians)
+                {
+                    <div class="kanban-column">
+                        <h5 class="column-header">@technician.FirstName @technician.LastName</h5>
+                        <div class="swimlane @(dragOverColumn == $"tech-{technician.Id}" ? "drag-over" : "")"
+                             @ondragover:preventDefault="true"
+                             @ondragover="HandleDragOver"
+                             @ondragleave="HandleDragLeave"
+                             @ondrop:preventDefault="true"
+                             @ondrop="@(() => HandleDrop(technician.Id))"
+                             data-column-id="tech-@technician.Id">
+                            @foreach (var ro in GetFilteredRosByTechnician(technician.Id))
+                            {
+                                <RoCard RepairOrder="ro" OnDragStart="HandleCardDragStart" />
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+        else
+        {
+            <div class="list-view">
+                <p>List view will be implemented here.</p>
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    private List<RepairOrder> repairOrders = new();
+    private List<Employee> technicians = new();
+    private string searchText = string.Empty;
+    private string displayMode = "flow";
+    private long? draggedRoId = null;
+    private string? dragOverColumn = null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        repairOrders = await RepairOrderService.GetRepairOrdersAsync();
+        technicians = await EmployeeService.GetAllAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await JSRuntime.InvokeVoidAsync("eval", @"
+                if (!window.dragDropHelper) {
+                    window.dragDropHelper = {
+                        preventDefault: function(e) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            return false;
+                        },
+                        getClosestSwimlane: function(element) {
+                            while (element && !element.classList.contains('swimlane')) {
+                                element = element.parentElement;
+                            }
+                            return element;
+                        },
+                        getColumnId: function(element) {
+                            if (!element) return null;
+                            const swimlane = this.getClosestSwimlane(element);
+                            if (swimlane) {
+                                return swimlane.getAttribute('data-column-id') || swimlane.getAttribute('data-column-status');
+                            }
+                            return null;
+                        }
+                    };
+                }
+            ");
+        }
+    }
+
+    private void SetDisplayModeList()
+    {
+        displayMode = "list";
+        StateHasChanged();
+    }
+
+    private void SetDisplayModeFlow()
+    {
+        displayMode = "flow";
+        StateHasChanged();
+    }
+
+    private void HandleCardDragStart(long roId)
+    {
+        draggedRoId = roId;
+    }
+
+    private async Task HandleDragOver(DragEventArgs e)
+    {
+        try
+        {
+            var elementId = e.ClientX.ToString() + "_" + e.ClientY.ToString();
+            var columnId = await JSRuntime.InvokeAsync<string>("eval", 
+                $@"(function() {{
+                    var element = document.elementFromPoint({e.ClientX}, {e.ClientY});
+                    if (!element) return null;
+                    while (element && !element.classList.contains('swimlane')) {{
+                        element = element.parentElement;
+                    }}
+                    if (element) {{
+                        return element.getAttribute('data-column-id') || element.getAttribute('data-column-status');
+                    }}
+                    return null;
+                }})()");
+            
+            if (!string.IsNullOrEmpty(columnId) && dragOverColumn != columnId)
+            {
+                dragOverColumn = columnId;
+                StateHasChanged();
+            }
+        }
+        catch
+        {
+            // Ignore errors
+        }
+    }
+
+    private void HandleDragLeave(DragEventArgs e)
+    {
+        dragOverColumn = null;
+        StateHasChanged();
+    }
+
+    private async Task HandleDrop(long? technicianId)
+    {
+        if (draggedRoId.HasValue)
+        {
+            var ro = repairOrders.FirstOrDefault(r => r.Id == draggedRoId.Value);
+            if (ro != null && ro.AdvisorId != technicianId)
+            {
+                ro.AdvisorId = technicianId;
+                await RepairOrderService.UpdateAsync(ro);
+                await LoadRepairOrders();
+            }
+        }
+        draggedRoId = null;
+        dragOverColumn = null;
+        StateHasChanged();
+    }
+
+    private async Task LoadRepairOrders()
+    {
+        repairOrders = await RepairOrderService.GetRepairOrdersAsync();
+    }
+
+    private List<RepairOrder> GetFilteredRosByTechnician(long? technicianId)
+    {
+        var filtered = repairOrders.Where(r => r.AdvisorId == technicianId).ToList();
+
+        if (!string.IsNullOrWhiteSpace(searchText))
+        {
+            var search = searchText.ToLower();
+            filtered = filtered.Where(r =>
+                r.Number.ToLower().Contains(search) ||
+                r.Customer?.FirstName?.ToLower().Contains(search) == true ||
+                r.Customer?.LastName?.ToLower().Contains(search) == true ||
+                (r.Customer?.FirstName + " " + r.Customer?.LastName).ToLower().Contains(search) ||
+                r.Vehicle?.Make?.ToLower().Contains(search) == true ||
+                r.Vehicle?.Model?.ToLower().Contains(search) == true
+            ).ToList();
+        }
+
+        return filtered;
+    }
+}
+
+<style>
+    .tech-board {
+        font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+    }
+
+    .tech-board-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 24px;
+    }
+
+    .tech-board-header h1 {
+        font-size: 32px;
+        font-weight: 700;
+        margin: 0;
+        color: #0f172a;
+    }
+
+    .tech-board-controls {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+    }
+
+    .search-container {
+        position: relative;
+        display: flex;
+        align-items: center;
+    }
+
+    .search-input {
+        padding: 8px 12px 8px 36px;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        font-size: 14px;
+        width: 300px;
+        outline: none;
+    }
+
+    .search-input:focus {
+        border-color: #2970FE;
+        box-shadow: 0 0 0 3px rgba(74, 158, 255, 0.1);
+    }
+
+    .search-icon {
+        position: absolute;
+        left: 12px;
+        color: #94a3b8;
+        pointer-events: none;
+    }
+
+    .display-options {
+        display: flex;
+        gap: 0;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        overflow: hidden;
+    }
+
+    .display-btn {
+        padding: 8px 16px;
+        border: none;
+        background: transparent;
+        cursor: pointer;
+        font-size: 14px;
+        font-weight: 500;
+        color: #64748b;
+        transition: all 0.2s;
+    }
+
+    .display-btn:hover {
+        background-color: #f1f5f9;
+    }
+
+    .display-btn.active {
+        background-color: #2970FE;
+        color: white;
+    }
+
+    .filter-btn {
+        padding: 8px 16px;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        background: white;
+        cursor: pointer;
+        font-size: 14px;
+        font-weight: 500;
+        color: #0f172a;
+        transition: all 0.2s;
+    }
+
+    .filter-btn:hover {
+        background-color: #f1f5f9;
+        border-color: #d1d5db;
+    }
+
+    .kanban-board {
+        display: grid;
+        grid-auto-columns: 10%;
+        grid-auto-flow: column;
+        gap: 16px;
+        justify-content: start;
+    }
+
+    .kanban-column {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+    }
+
+    .column-header {
+        font-size: 14px;
+        font-weight: 600;
+        color: #64748b;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+        margin-bottom: 12px;
+        padding: 0 4px;
+    }
+
+    .swimlane {
+        min-height: 400px;
+        background-color: #f8f9fa;
+        padding: 12px;
+        border-radius: 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        transition: background-color 0.2s;
+    }
+
+    .swimlane.drag-over {
+        background-color: #e0f2fe;
+        border: 2px dashed #2970FE;
+    }
+
+    .ro-card {
+        cursor: grab;
+        transition: transform 0.2s, opacity 0.2s;
+    }
+
+    .ro-card:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 4px 8px rgba(0,0,0,0.1);
+    }
+
+    .ro-card:active {
+        cursor: grabbing;
+        opacity: 0.6;
+    }
+
+    .list-view {
+        padding: 24px;
+        background-color: #f8f9fa;
+        border-radius: 8px;
+    }
+</style>
+

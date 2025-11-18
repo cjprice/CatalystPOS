@@ -1,0 +1,1060 @@
+@using CatalystPOS.Data
+@using CatalystPOS.Services
+@using System.ComponentModel.DataAnnotations
+@using Microsoft.EntityFrameworkCore
+@inject RepairOrderService RepairOrderService
+@inject InventoryService InventoryService
+@inject VendorService VendorService
+@inject PurchaseOrderService PurchaseOrderService
+@inject AppDbContext _db
+
+@if (IsVisible && RepairOrder != null)
+{
+    <div class="modal-overlay modal-visible" @onclick="CloseModal">
+        <div class="modal-content order-parts-modal-content" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <h2>Order Parts - RO @GetRoNumberDisplay()</h2>
+                <button class="modal-close" @onclick="CloseModal">×</button>
+            </div>
+            
+            <div class="modal-body">
+                @if (partsList == null)
+                {
+                    <div class="loading">Loading parts...</div>
+                }
+                else if (!partsList.Any())
+                {
+                    <div class="empty-state">
+                        <p>No parts found for this repair order.</p>
+                    </div>
+                }
+                else
+                {
+                    <div class="order-actions-top">
+                        <button class="btn btn-primary" @onclick="ShowVendorSelectionForSelected" disabled="@(!GetSelectedParts().Any())">
+                            🛒 Order Selected (@GetSelectedParts().Count)
+                        </button>
+                    </div>
+                    
+                    <div class="parts-table-container">
+                        <table class="parts-order-table">
+                            <thead>
+                                <tr>
+                                    <th style="width: 40px;">
+                                        <input type="checkbox" 
+                                               @bind="selectAll" 
+                                               @bind:after="OnSelectAllChanged"
+                                               title="Select All" />
+                                    </th>
+                                    <th>Parts</th>
+                                    <th>Needed</th>
+                                    <th>Ordered</th>
+                                    <th>Cost</th>
+                                    <th>Retail</th>
+                                    <th>GP%</th>
+                                    <th>Core</th>
+                                    <th>Total</th>
+                                    <th>Status</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var partItem in partsList)
+                                {
+                                    var part = partItem.Part;
+                                    var inStock = part != null && part.QuantityOnHand >= partItem.Qty;
+                                    var canOrder = partItem.Status == RepairOrderItemStatus.Pending || partItem.Status == RepairOrderItemStatus.Staged;
+                                    <tr>
+                                        <td>
+                                            <input type="checkbox" 
+                                                   @bind="partItem.Selected" 
+                                                   @bind:after="OnSelectionChanged"
+                                                   disabled="@(!canOrder)"
+                                                   title="@(canOrder ? "Select to order" : "Already ordered or staged")" />
+                                        </td>
+                                        <td>
+                                            <div class="part-info">
+                                                <div class="part-description">@partItem.Description</div>
+                                                <div class="part-number">@(partItem.Code ?? part?.PartNumber ?? "-")</div>
+                                                @if (part != null && inStock)
+                                                {
+                                                    <div class="in-stock-badge">In Stock: @part.QuantityOnHand.ToString("F2")</div>
+                                                }
+                                                else if (part != null)
+                                                {
+                                                    <div class="low-stock-badge">Low Stock: @part.QuantityOnHand.ToString("F2")</div>
+                                                }
+                                            </div>
+                                        </td>
+                                        <td>@partItem.Qty.ToString("F2")</td>
+                                        <td>
+                                            <InputNumber class="form-control-sm" 
+                                                       @bind-Value="partItem.OrderedQty" 
+                                                       @bind-Value:after="() => CalculateItemTotal(partItem)"
+                                                       min="0" 
+                                                       step="0.01" />
+                                        </td>
+                                        <td>
+                                            <InputNumber class="form-control-sm" 
+                                                       @bind-Value="partItem.Cost" 
+                                                       @bind-Value:after="() => CalculateItemTotal(partItem)"
+                                                       min="0" 
+                                                       step="0.01" />
+                                        </td>
+                                        <td class="retail-cell">$@GetRetailPrice(partItem).ToString("F2")</td>
+                                        <td class="gp-cell">@GetGPPercentage(partItem).ToString("F2")%</td>
+                                        <td>
+                                            <InputNumber class="form-control-sm" 
+                                                       @bind-Value="partItem.Core" 
+                                                       @bind-Value:after="() => CalculateItemTotal(partItem)"
+                                                       min="0" 
+                                                       step="0.01" />
+                                        </td>
+                                        <td class="total-cell">$@partItem.Total.ToString("F2")</td>
+                                        <td>
+                                            <div style="display: flex; align-items: center; gap: 8px;">
+                                                @if (partItem.Status == RepairOrderItemStatus.Ordered)
+                                                {
+                                                    <span class="status-badge ordered">Ordered</span>
+                                                }
+                                                else if (partItem.Status == RepairOrderItemStatus.Staged)
+                                                {
+                                                    <span class="status-badge staged">Staged</span>
+                                                }
+                                                else if (partItem.Status == RepairOrderItemStatus.Received)
+                                                {
+                                                    <span class="status-badge received">Received</span>
+                                                }
+                                                else if (partItem.Status == RepairOrderItemStatus.Pending)
+                                                {
+                                                    <span class="status-badge pending">Pending</span>
+                                                }
+                                                
+                                                @if (part != null && inStock && partItem.Status == RepairOrderItemStatus.Pending)
+                                                {
+                                                    <button class="btn-action-small" @onclick="() => TakeFromInventory(partItem)" title="Take from Inventory">
+                                                        📦 Take from Inventory
+                                                    </button>
+                                                }
+                                            </div>
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <div class="order-summary">
+                        <div class="summary-row">
+                            <span class="summary-label">Cost Subtotal:</span>
+                            <span class="summary-value">$@GetCostSubtotal().ToString("F2")</span>
+                        </div>
+                        <div class="summary-row">
+                            <span class="summary-label">Core Subtotal:</span>
+                            <span class="summary-value">$@GetCoreSubtotal().ToString("F2")</span>
+                        </div>
+                        <div class="summary-row">
+                            <span class="summary-label">Shipping:</span>
+                            <InputNumber class="form-control-sm summary-input" 
+                                       @bind-Value="shipping" 
+                                       @bind-Value:after="CalculateOrderTotal"
+                                       min="0" 
+                                       step="0.01" />
+                        </div>
+                        <div class="summary-row">
+                            <span class="summary-label">Tax:</span>
+                            <InputNumber class="form-control-sm summary-input" 
+                                       @bind-Value="tax" 
+                                       @bind-Value:after="CalculateOrderTotal"
+                                       min="0" 
+                                       step="0.01" />
+                        </div>
+                        <div class="summary-row summary-total">
+                            <span class="summary-label">ORDER TOTAL:</span>
+                            <span class="summary-value">$@GetOrderTotal().ToString("F2")</span>
+                        </div>
+                    </div>
+                }
+            </div>
+            
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" @onclick="CloseModal">Close</button>
+            </div>
+        </div>
+    </div>
+}
+
+@if (showVendorModal && selectedPartItems.Any())
+{
+    <div class="modal-overlay modal-visible" @onclick="CloseVendorModal">
+        <div class="modal-content vendor-select-modal" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <h2>Select Vendor</h2>
+                <button class="modal-close" @onclick="CloseVendorModal">×</button>
+            </div>
+            
+            <div class="modal-body">
+                <div class="form-section">
+                    <label class="form-label">Vendor <span class="required">*</span></label>
+                    <div class="vendor-select-group">
+                        <InputSelect class="form-control" @bind-Value="selectedVendorId" @bind-Value:after="OnVendorSelected">
+                            <option value="0">Select Vendor...</option>
+                            @foreach (var vendor in vendors)
+                            {
+                                <option value="@vendor.Id">@vendor.Name</option>
+                            }
+                        </InputSelect>
+                        <button type="button" class="btn btn-secondary btn-sm" @onclick="ShowAddVendor">
+                            Add Vendor
+                        </button>
+                    </div>
+                </div>
+
+                <div class="form-section">
+                    <label class="form-label">PO Number (RO#+ID=PO#)</label>
+                    <div class="po-number-display">
+                        <span class="po-ro-label">RO# @GetRoNumberDisplay() -</span>
+                        <InputText class="po-reference-input" 
+                                   @bind-Value="poReference" 
+                                   @bind-Value:after="StateHasChanged"
+                                   maxlength="64" 
+                                   placeholder="Reference ID" />
+                        <span class="po-separator">-</span>
+                        <span class="po-final-label">Your PO# is:</span>
+                        <span class="po-final-number">@GetFinalPONumber()</span>
+                    </div>
+                </div>
+
+                <div class="form-section">
+                    <label class="form-label">Selected Parts (@selectedPartItems.Count)</label>
+                    <div class="selected-parts-list">
+                        @foreach (var item in selectedPartItems)
+                        {
+                            <div class="selected-part-item">
+                                <div><strong>@item.Description</strong></div>
+                                <div>Part Number: @(item.Code ?? item.Part?.PartNumber ?? "-") | Qty: @item.Qty.ToString("F2") | Cost: $@item.Cost.ToString("F2") | Core: $@item.Core.ToString("F2")</div>
+                            </div>
+                        }
+                    </div>
+                </div>
+            </div>
+            
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" @onclick="CloseVendorModal">Cancel</button>
+                <button type="button" class="btn btn-primary" @onclick="CreatePurchaseOrder" disabled="@(selectedVendorId == 0 || isCreatingPO || !selectedPartItems.Any())">
+                    @(isCreatingPO ? "Creating..." : $"Create Purchase Order ({selectedPartItems.Count} parts)")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@if (showAddVendorModal)
+{
+    <VendorDetailModal @bind-IsVisible="showAddVendorModal"
+                       OnVendorSaved="OnVendorAdded" />
+}
+
+@code {
+    [Parameter] public bool IsVisible { get; set; }
+    [Parameter] public EventCallback<bool> IsVisibleChanged { get; set; }
+    [Parameter] public RepairOrder? RepairOrder { get; set; }
+    [Parameter] public EventCallback OnPartsOrdered { get; set; }
+
+    private List<PartOrderItem> partsList = new();
+    private List<Vendor> vendors = new();
+    private bool showVendorModal = false;
+    private bool showAddVendorModal = false;
+    private List<PartOrderItem> selectedPartItems = new();
+    private long selectedVendorId = 0;
+    private string poReference = string.Empty;
+    private decimal shipping = 0;
+    private decimal tax = 0;
+    private bool isCreatingPO = false;
+    private bool selectAll = false;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (IsVisible && RepairOrder != null)
+        {
+            await LoadPartsAsync();
+            await LoadVendorsAsync();
+        }
+    }
+
+    private async Task LoadPartsAsync()
+    {
+        if (RepairOrder == null) return;
+
+        var allItems = new List<RepairOrderItem>();
+        
+        foreach (var job in RepairOrder.Jobs)
+        {
+            foreach (var item in job.Items.Where(i => i.Type == RepairOrderItemType.Part))
+            {
+                allItems.Add(item);
+            }
+        }
+
+        partsList = new List<PartOrderItem>();
+        foreach (var item in allItems)
+        {
+            Part? part = null;
+            if (item.PartId.HasValue)
+            {
+                part = await InventoryService.GetPartByIdAsync(item.PartId.Value);
+            }
+
+            partsList.Add(new PartOrderItem
+            {
+                RepairOrderItem = item,
+                Part = part,
+                Qty = item.Qty,
+                OrderedQty = item.Qty,
+                Cost = item.Cost ?? (part?.Cost ?? 0),
+                Core = item.Core,
+                Status = item.Status,
+                Selected = false,
+                Total = ((item.Cost ?? (part?.Cost ?? 0)) * item.Qty) + item.Core
+            });
+        }
+        UpdateSelectAllState();
+    }
+
+    private async Task LoadVendorsAsync()
+    {
+        vendors = await VendorService.GetVendorsAsync(isActive: true);
+    }
+
+    private void CalculateItemTotal(PartOrderItem item)
+    {
+        item.Total = (item.Cost * item.OrderedQty) + item.Core;
+    }
+
+    private void CalculateOrderTotal()
+    {
+        // Triggered by shipping/tax changes
+    }
+
+    private decimal GetCostSubtotal()
+    {
+        return partsList.Sum(p => p.Cost * p.OrderedQty);
+    }
+
+    private decimal GetCoreSubtotal()
+    {
+        return partsList.Sum(p => p.Core);
+    }
+
+    private decimal GetOrderTotal()
+    {
+        return GetCostSubtotal() + GetCoreSubtotal() + shipping + tax;
+    }
+
+    private async Task TakeFromInventory(PartOrderItem partItem)
+    {
+        if (partItem.RepairOrderItem == null) return;
+
+        try
+        {
+            await RepairOrderService.TakePartFromInventoryAsync(partItem.RepairOrderItem.Id);
+            partItem.Status = RepairOrderItemStatus.Staged;
+            await LoadPartsAsync();
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            // Handle error - could show a toast/alert
+            Console.WriteLine($"Error taking from inventory: {ex.Message}");
+        }
+    }
+
+    private void ShowVendorSelectionForSelected()
+    {
+        var selected = GetSelectedParts();
+        if (!selected.Any()) return;
+        
+        selectedPartItems = selected;
+        selectedVendorId = 0;
+        poReference = string.Empty;
+        shipping = 0;
+        tax = 0;
+        showVendorModal = true;
+    }
+
+    private void CloseVendorModal()
+    {
+        showVendorModal = false;
+        selectedPartItems.Clear();
+        selectedVendorId = 0;
+        poReference = string.Empty;
+        shipping = 0;
+        tax = 0;
+    }
+
+    private void ShowAddVendor()
+    {
+        showAddVendorModal = true;
+    }
+
+    private async Task OnVendorAdded()
+    {
+        showAddVendorModal = false;
+        await LoadVendorsAsync();
+        StateHasChanged();
+    }
+
+    private void OnVendorSelected()
+    {
+        // Can add logic here if needed
+    }
+
+    private async Task CreatePurchaseOrder()
+    {
+        if (!selectedPartItems.Any() || selectedVendorId == 0 || RepairOrder == null) return;
+
+        isCreatingPO = true;
+        try
+        {
+            var vendor = vendors.FirstOrDefault(v => v.Id == selectedVendorId);
+            if (vendor == null) return;
+
+            var po = new PurchaseOrder
+            {
+                RepairOrderId = RepairOrder.Id,
+                VendorId = selectedVendorId,
+                SupplierName = vendor.Name,
+                Reference = string.IsNullOrWhiteSpace(poReference) ? null : poReference,
+                Shipping = shipping,
+                Tax = tax,
+                Items = new List<PurchaseOrderItem>()
+            };
+
+            foreach (var partItem in selectedPartItems)
+            {
+                if (partItem.RepairOrderItem != null && partItem.RepairOrderItem.PartId.HasValue)
+                {
+                    po.Items.Add(new PurchaseOrderItem
+                    {
+                        PartId = partItem.RepairOrderItem.PartId.Value,
+                        RepairOrderItemId = partItem.RepairOrderItem.Id,
+                        QuantityOrdered = partItem.OrderedQty > 0 ? partItem.OrderedQty : partItem.Qty,
+                        UnitCost = partItem.Cost,
+                        Core = partItem.Core
+                    });
+                }
+            }
+
+            if (po.Items.Any())
+            {
+                var createdPo = await PurchaseOrderService.CreatePurchaseOrderAsync(po);
+
+                // Update all repair order items to link to the PO and set status
+                var itemIds = selectedPartItems
+                    .Where(p => p.RepairOrderItem != null)
+                    .Select(p => p.RepairOrderItem!.Id)
+                    .ToList();
+
+                var itemsToUpdate = await _db.RepairOrderItems
+                    .Where(i => itemIds.Contains(i.Id))
+                    .ToListAsync();
+
+                foreach (var item in itemsToUpdate)
+                {
+                    item.PurchaseOrderId = createdPo.Id;
+                    item.Status = RepairOrderItemStatus.Ordered;
+                }
+
+                await _db.SaveChangesAsync();
+
+                // Reload RepairOrder from database to get updated statuses
+                if (RepairOrder != null && !string.IsNullOrEmpty(RepairOrder.Number))
+                {
+                    var reloadedRo = await RepairOrderService.GetByNumberAsync(RepairOrder.Number);
+                    if (reloadedRo != null)
+                    {
+                        RepairOrder = reloadedRo;
+                    }
+                }
+            }
+
+            await LoadPartsAsync();
+            CloseVendorModal();
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error creating purchase order: {ex.Message}");
+        }
+        finally
+        {
+            isCreatingPO = false;
+        }
+    }
+
+    private List<PartOrderItem> GetSelectedParts()
+    {
+        return partsList.Where(p => p.Selected && (p.Status == RepairOrderItemStatus.Pending || p.Status == RepairOrderItemStatus.Staged)).ToList();
+    }
+
+    private void OnSelectAllChanged()
+    {
+        var orderableParts = partsList.Where(p => p.Status == RepairOrderItemStatus.Pending || p.Status == RepairOrderItemStatus.Staged);
+        foreach (var part in orderableParts)
+        {
+            part.Selected = selectAll;
+        }
+        StateHasChanged();
+    }
+
+    private void OnSelectionChanged()
+    {
+        UpdateSelectAllState();
+    }
+
+    private void UpdateSelectAllState()
+    {
+        var orderableParts = partsList.Where(p => p.Status == RepairOrderItemStatus.Pending || p.Status == RepairOrderItemStatus.Staged).ToList();
+        if (orderableParts.Any())
+        {
+            selectAll = orderableParts.All(p => p.Selected);
+        }
+        else
+        {
+            selectAll = false;
+        }
+    }
+
+    private async Task CloseModal()
+    {
+        IsVisible = false;
+        await IsVisibleChanged.InvokeAsync(false);
+    }
+
+    private string GetRoNumberDisplay()
+    {
+        if (RepairOrder == null || string.IsNullOrEmpty(RepairOrder.Number))
+        {
+            return string.Empty;
+        }
+
+        var number = RepairOrder.Number;
+        if (number.StartsWith("RO-", StringComparison.OrdinalIgnoreCase))
+        {
+            return number.Substring(3);
+        }
+        
+        return number;
+    }
+
+    private string GetFinalPONumber()
+    {
+        var roNumber = GetRoNumberDisplay();
+        if (string.IsNullOrEmpty(roNumber))
+        {
+            return string.Empty;
+        }
+
+        if (string.IsNullOrWhiteSpace(poReference))
+        {
+            return roNumber;
+        }
+
+        return $"{roNumber}-{poReference}";
+    }
+
+    private decimal GetRetailPrice(PartOrderItem item)
+    {
+        if (item.RepairOrderItem?.UnitPrice > 0)
+        {
+            return item.RepairOrderItem.UnitPrice;
+        }
+        if (item.Part?.RetailPrice > 0)
+        {
+            return item.Part.RetailPrice;
+        }
+        return 0;
+    }
+
+    private decimal GetGPPercentage(PartOrderItem item)
+    {
+        var retail = GetRetailPrice(item);
+        var cost = item.Cost;
+        
+        if (retail <= 0 || cost <= 0)
+        {
+            return 0;
+        }
+        
+        var gp = ((retail - cost) / retail) * 100;
+        return Math.Round(gp, 2);
+    }
+
+    private class PartOrderItem
+    {
+        public RepairOrderItem? RepairOrderItem { get; set; }
+        public Part? Part { get; set; }
+        public string Description => RepairOrderItem?.Description ?? string.Empty;
+        public string? Code => RepairOrderItem?.Code;
+        public decimal Qty { get; set; }
+        public decimal OrderedQty { get; set; }
+        public decimal Cost { get; set; }
+        public decimal Core { get; set; }
+        public decimal Total { get; set; }
+        public RepairOrderItemStatus Status { get; set; }
+        public bool Selected { get; set; }
+    }
+}
+
+<style>
+.order-parts-modal-content {
+    max-width: 95vw !important;
+    width: 95vw !important;
+    max-height: 90vh;
+    overflow-y: auto;
+}
+
+.order-actions-top {
+    margin-bottom: 16px;
+    display: flex;
+    justify-content: flex-end;
+}
+
+.order-actions-top .btn {
+    font-size: 13px;
+    padding: 8px 16px;
+    font-weight: 500;
+}
+
+.parts-table-container {
+    margin-bottom: 24px;
+    overflow-x: visible;
+}
+
+.parts-order-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+}
+
+.parts-order-table thead {
+    background: #f8fafc;
+    border-bottom: 2px solid #e5e7eb;
+}
+
+.parts-order-table th {
+    padding: 12px 16px;
+    text-align: left;
+    font-size: 13px;
+    font-weight: 600;
+    color: #64748b;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.parts-order-table td {
+    padding: 12px 16px;
+    border-bottom: 1px solid #f1f5f9;
+    vertical-align: top;
+}
+
+.parts-order-table tbody tr:hover {
+    background: #f8fafc;
+}
+
+.part-info {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.part-description {
+    font-weight: 500;
+    color: #0f172a;
+}
+
+.part-number {
+    font-size: 12px;
+    color: #64748b;
+}
+
+.in-stock-badge {
+    display: inline-block;
+    padding: 2px 8px;
+    background: #d1fae5;
+    color: #065f46;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    margin-top: 4px;
+}
+
+.low-stock-badge {
+    display: inline-block;
+    padding: 2px 8px;
+    background: #fee2e2;
+    color: #991b1b;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    margin-top: 4px;
+}
+
+.form-control-sm {
+    width: 100px;
+    padding: 6px 10px;
+    border: 1px solid #e5e7eb;
+    border-radius: 4px;
+    font-size: 13px;
+    font-family: 'Inter', sans-serif;
+}
+
+.total-cell {
+    font-weight: 600;
+    color: #0f172a;
+}
+
+.action-buttons {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.btn-action-small {
+    background: #2970FE;
+    color: white;
+    border: none;
+    padding: 4px 8px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    font-family: 'Inter', sans-serif;
+    transition: background 0.2s;
+}
+
+.btn-action-small:hover {
+    background: #1450DC;
+}
+
+.status-badge {
+    display: inline-block;
+    padding: 4px 10px;
+    border-radius: 12px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.status-badge.ordered {
+    background: #dbeafe;
+    color: #1e40af;
+}
+
+.status-badge.staged {
+    background: #fef3c7;
+    color: #92400e;
+}
+
+.status-badge.received {
+    background: #d1fae5;
+    color: #065f46;
+}
+
+.status-badge.pending {
+    background: #fef3c7;
+    color: #92400e;
+}
+
+.order-summary {
+    background: #f8fafc;
+    border-radius: 6px;
+    padding: 16px;
+    margin-top: 24px;
+}
+
+.summary-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 8px 0;
+    border-bottom: 1px solid #e5e7eb;
+}
+
+.summary-row:last-child {
+    border-bottom: none;
+}
+
+.summary-row.summary-total {
+    border-top: 2px solid #e5e7eb;
+    padding-top: 12px;
+    margin-top: 8px;
+    font-size: 16px;
+    font-weight: 700;
+}
+
+.summary-label {
+    font-size: 14px;
+    font-weight: 600;
+    color: #0f172a;
+}
+
+.summary-value {
+    font-size: 14px;
+    font-weight: 600;
+    color: #0f172a;
+}
+
+.summary-total .summary-value {
+    font-size: 18px;
+}
+
+.summary-input {
+    width: 120px;
+    padding: 6px 10px;
+    border: 1px solid #e5e7eb;
+    border-radius: 4px;
+    font-size: 13px;
+    font-family: 'Inter', sans-serif;
+}
+
+.vendor-select-modal {
+    max-width: 500px;
+}
+
+.vendor-select-group {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.vendor-select-group select {
+    flex: 1;
+}
+
+.selected-parts-list {
+    max-height: 200px;
+    overflow-y: auto;
+    border: 1px solid #e5e7eb;
+    border-radius: 6px;
+    padding: 8px;
+}
+
+.selected-part-item {
+    padding: 8px;
+    margin-bottom: 8px;
+    background: #f8fafc;
+    border-radius: 4px;
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+.selected-part-item:last-child {
+    margin-bottom: 0;
+}
+
+.selected-part-item strong {
+    display: block;
+    margin-bottom: 4px;
+    color: #0f172a;
+}
+
+.selected-part-item div:last-child {
+    color: #64748b;
+    font-size: 12px;
+}
+
+.po-number-display {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: nowrap;
+}
+
+.po-ro-label {
+    font-size: 13px;
+    font-weight: 500;
+    color: #0f172a;
+    white-space: nowrap;
+    font-family: 'Inter', sans-serif;
+}
+
+.po-reference-input {
+    flex: 0 0 auto;
+    width: 150px;
+    padding: 6px 10px;
+    border: 1px solid #e5e7eb;
+    border-radius: 4px;
+    font-size: 13px;
+    font-family: 'Inter', sans-serif;
+}
+
+.po-separator {
+    font-size: 13px;
+    color: #0f172a;
+    font-weight: 500;
+}
+
+.po-final-label {
+    font-size: 13px;
+    font-weight: 500;
+    color: #0f172a;
+    white-space: nowrap;
+    font-family: 'Inter', sans-serif;
+}
+
+.po-final-number {
+    font-size: 13px;
+    font-weight: 600;
+    color: #2970FE;
+    white-space: nowrap;
+    font-family: 'Inter', sans-serif;
+}
+
+.loading, .empty-state {
+    text-align: center;
+    padding: 48px;
+    color: #64748b;
+    font-size: 14px;
+}
+
+.modal-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(0, 0, 0, 0.5);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 10000;
+}
+
+.modal-overlay.modal-visible {
+    display: flex;
+}
+
+.modal-content {
+    background: white;
+    border-radius: 8px;
+    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
+    max-width: 600px;
+    width: 90%;
+    max-height: 90vh;
+    overflow-y: auto;
+}
+
+.modal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 20px 24px;
+    border-bottom: 1px solid #e5e7eb;
+}
+
+.modal-header h2 {
+    font-size: 20px;
+    font-weight: 600;
+    color: #0f172a;
+    margin: 0;
+    font-family: 'Inter', sans-serif;
+}
+
+.modal-close {
+    background: none;
+    border: none;
+    font-size: 24px;
+    color: #64748b;
+    cursor: pointer;
+    padding: 0;
+    width: 32px;
+    height: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+    transition: all 0.2s;
+}
+
+.modal-close:hover {
+    background: #f1f5f9;
+    color: #0f172a;
+}
+
+.modal-body {
+    padding: 24px;
+}
+
+.modal-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 12px;
+    padding: 20px 24px;
+    border-top: 1px solid #e5e7eb;
+}
+
+.form-section {
+    margin-bottom: 20px;
+}
+
+.form-label {
+    display: block;
+    font-size: 13px;
+    font-weight: 600;
+    color: #0f172a;
+    margin-bottom: 6px;
+    font-family: 'Inter', sans-serif;
+}
+
+.form-control {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid #e5e7eb;
+    border-radius: 6px;
+    font-size: 14px;
+    font-family: 'Inter', sans-serif;
+}
+
+.required {
+    color: #dc2626;
+}
+
+.btn {
+    padding: 10px 20px;
+    border-radius: 6px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s;
+    font-family: 'Inter', sans-serif;
+    border: none;
+}
+
+.btn-primary {
+    background-color: #2970FE;
+    color: white;
+}
+
+.btn-primary:hover:not(:disabled) {
+    background-color: #1450DC;
+}
+
+.btn-primary:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.btn-secondary {
+    background-color: #f1f5f9;
+    color: #0f172a;
+}
+
+.btn-secondary:hover {
+    background-color: #e5e7eb;
+}
+
+.btn-sm {
+    padding: 6px 12px;
+    font-size: 13px;
+}
+</style>
+

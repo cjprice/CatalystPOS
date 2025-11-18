@@ -1,0 +1,214 @@
+@if (IsVisible)
+{
+    <div class="modal-overlay" @onclick="CloseModal">
+        <div class="modal-content" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <h2>Customer Information</h2>
+                <button class="modal-close" @onclick="CloseModal">×</button>
+            </div>
+            <div class="modal-body">
+                @if (Customer != null)
+                {
+                    <div class="customer-info-top">
+                        <div class="customer-name-section">
+                            <h3>@Customer.FirstName @Customer.LastName</h3>
+                        </div>
+                        <div class="customer-since">
+                            Customer since @Customer.CreatedAt.ToString("MMM d, yyyy")
+                        </div>
+                    </div>
+                    
+                    <div class="customer-details">
+                        <div class="detail-row">
+                            <span class="detail-label">Email:</span>
+                            <span class="detail-value">@(Customer.Email ?? "-")</span>
+                        </div>
+                        <div class="detail-row">
+                            <span class="detail-label">Phone:</span>
+                            <span class="detail-value">@(Customer.Phone ?? "-")</span>
+                        </div>
+                        <div class="detail-row">
+                            <span class="detail-label">Address:</span>
+                            <span class="detail-value">
+                                @if (!string.IsNullOrEmpty(Customer.Address1))
+                                {
+                                    <div>@Customer.Address1</div>
+                                    @if (!string.IsNullOrEmpty(Customer.Address2))
+                                    {
+                                        <div>@Customer.Address2</div>
+                                    }
+                                    <div>
+                                        @if (!string.IsNullOrEmpty(Customer.City)) { <text>@Customer.City</text> }
+                                        @if (!string.IsNullOrEmpty(Customer.State)) { <text>, @Customer.State</text> }
+                                        @if (!string.IsNullOrEmpty(Customer.PostalCode)) { <text> @Customer.PostalCode</text> }
+                                    </div>
+                                }
+                                else
+                                {
+                                    <text>-</text>
+                                }
+                            </span>
+                        </div>
+                    </div>
+                    
+                    <div class="customer-stats">
+                        <div class="stat-item">
+                            <div class="stat-label"># of RO's</div>
+                            <div class="stat-value">@RoCount</div>
+                        </div>
+                        <div class="stat-item">
+                            <div class="stat-label">Lifetime Value</div>
+                            <div class="stat-value">$@LifetimeValue.ToString("N2")</div>
+                        </div>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+}
+
+<style>
+    .modal-overlay {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        background: rgba(0, 0, 0, 0.5);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        z-index: 1000;
+    }
+
+    .modal-content {
+        background: white;
+        border-radius: 8px;
+        width: 90%;
+        max-width: 600px;
+        max-height: 90vh;
+        overflow-y: auto;
+        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
+    }
+
+    .modal-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 20px 24px;
+        border-bottom: 1px solid #e5e7eb;
+    }
+
+    .modal-header h2 {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 600;
+        color: #111926;
+    }
+
+    .modal-close {
+        background: none;
+        border: none;
+        font-size: 28px;
+        color: #64748b;
+        cursor: pointer;
+        padding: 0;
+        width: 32px;
+        height: 32px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 4px;
+        transition: background 0.2s;
+    }
+
+    .modal-close:hover {
+        background: #f1f5f9;
+    }
+
+    .modal-body {
+        padding: 24px;
+    }
+
+    .customer-info-top {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        margin-bottom: 24px;
+        padding-bottom: 24px;
+        border-bottom: 1px solid #e5e7eb;
+    }
+
+    .customer-name-section h3 {
+        margin: 0;
+        font-size: 24px;
+        font-weight: 600;
+        color: #111926;
+    }
+
+    .customer-since {
+        font-size: 13px;
+        color: #64748b;
+        white-space: nowrap;
+    }
+
+    .customer-details {
+        margin-bottom: 24px;
+    }
+
+    .detail-row {
+        display: flex;
+        margin-bottom: 16px;
+        gap: 16px;
+    }
+
+    .detail-label {
+        font-weight: 600;
+        color: #64748b;
+        min-width: 80px;
+        font-size: 14px;
+    }
+
+    .detail-value {
+        color: #111926;
+        font-size: 14px;
+        flex: 1;
+    }
+
+    .customer-stats {
+        display: flex;
+        gap: 24px;
+        padding-top: 24px;
+        border-top: 1px solid #e5e7eb;
+    }
+
+    .stat-item {
+        flex: 1;
+    }
+
+    .stat-label {
+        font-size: 13px;
+        color: #64748b;
+        margin-bottom: 8px;
+    }
+
+    .stat-value {
+        font-size: 24px;
+        font-weight: 600;
+        color: #111926;
+    }
+</style>
+
+@code {
+    [Parameter] public bool IsVisible { get; set; }
+    [Parameter] public EventCallback<bool> IsVisibleChanged { get; set; }
+    [Parameter] public Customer? Customer { get; set; }
+    [Parameter] public int RoCount { get; set; }
+    [Parameter] public decimal LifetimeValue { get; set; }
+
+    private void CloseModal()
+    {
+        IsVisibleChanged.InvokeAsync(false);
+    }
+}
+

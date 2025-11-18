@@ -1,0 +1,268 @@
+@using CatalystPOS.Data
+@using CatalystPOS.Services
+@inject VehicleService VehicleService
+@inject IJSRuntime JSRuntime
+
+@if (IsVisible && Vehicle != null)
+{
+<div class="modal-overlay modal-visible" @onclick="CloseModal">
+    <div class="modal-content" @onclick:stopPropagation="true">
+        <div class="modal-header">
+            <h2>Merge Vehicles</h2>
+            <button class="modal-close" @onclick="CloseModal">×</button>
+        </div>
+        
+        <div class="modal-body">
+            <div class="info-section">
+                <p class="info-text">Select a vehicle to merge with <strong>@GetVehicleDisplay(Vehicle)</strong>.</p>
+                <p class="warning-text">⚠️ This action will transfer all repair orders from the selected vehicle to this vehicle and delete the selected vehicle.</p>
+            </div>
+
+            <div class="form-section">
+                <label class="form-label">Select Vehicle to Merge</label>
+                <select class="form-control" @bind="selectedMergeVehicleId" @bind:event="onchange">
+                    <option value="0">-- Select a vehicle --</option>
+                    @foreach (var v in CustomerVehicles.Where(v => v.Id != Vehicle.Id))
+                    {
+                        <option value="@v.Id">@GetVehicleDisplay(v)</option>
+                    }
+                </select>
+            </div>
+        </div>
+
+        <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" @onclick="CloseModal">Cancel</button>
+            <button type="button" class="btn btn-primary" @onclick="HandleMerge" disabled="@(selectedMergeVehicleId == 0 || isMerging)">
+                @(isMerging ? "Merging..." : "Merge Vehicles")
+            </button>
+        </div>
+    </div>
+</div>
+}
+
+@code {
+    [Parameter] public bool IsVisible { get; set; }
+    [Parameter] public EventCallback<bool> IsVisibleChanged { get; set; }
+    [Parameter] public Vehicle? Vehicle { get; set; }
+    [Parameter] public List<Vehicle> CustomerVehicles { get; set; } = new();
+    [Parameter] public EventCallback OnVehiclesMerged { get; set; }
+
+    private long selectedMergeVehicleId = 0;
+    private bool isMerging = false;
+
+    private string GetVehicleDisplay(Vehicle v)
+    {
+        var parts = new List<string>();
+        if (v.Year.HasValue) parts.Add(v.Year.Value.ToString());
+        if (!string.IsNullOrEmpty(v.Make)) parts.Add(v.Make);
+        if (!string.IsNullOrEmpty(v.Model)) parts.Add(v.Model);
+        if (!string.IsNullOrEmpty(v.Trim)) parts.Add(v.Trim);
+        return parts.Any() ? string.Join(" ", parts) : $"Vehicle #{v.Id}";
+    }
+
+    private async Task HandleMerge()
+    {
+        if (selectedMergeVehicleId == 0 || Vehicle == null || isMerging)
+        {
+            return;
+        }
+
+        var confirmed = await JSRuntime.InvokeAsync<bool>("confirm", 
+            "Are you sure you want to merge these vehicles? This will transfer all repair orders and delete the selected vehicle. This action cannot be undone.");
+        
+        if (!confirmed)
+        {
+            return;
+        }
+
+        isMerging = true;
+        try
+        {
+            // Transfer repair orders from selected vehicle to current vehicle
+            var mergeVehicle = await VehicleService.GetByIdAsync(selectedMergeVehicleId);
+            if (mergeVehicle != null)
+            {
+                // Update all repair orders to use the current vehicle
+                await VehicleService.TransferRepairOrdersAsync(selectedMergeVehicleId, Vehicle.Id);
+                
+                // Delete the merged vehicle
+                await VehicleService.DeleteAsync(selectedMergeVehicleId);
+            }
+            
+            await OnVehiclesMerged.InvokeAsync();
+            await IsVisibleChanged.InvokeAsync(false);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error merging vehicles: {ex.Message}");
+            await JSRuntime.InvokeVoidAsync("alert", $"Error merging vehicles: {ex.Message}");
+        }
+        finally
+        {
+            isMerging = false;
+        }
+    }
+
+    private async Task CloseModal()
+    {
+        selectedMergeVehicleId = 0;
+        await IsVisibleChanged.InvokeAsync(false);
+    }
+}
+
+<style>
+    .modal-overlay {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        background-color: rgba(0, 0, 0, 0.5);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        z-index: 2000;
+    }
+
+    .modal-visible {
+        display: flex;
+    }
+
+    .modal-content {
+        background: white;
+        border-radius: 8px;
+        width: 90%;
+        max-width: 500px;
+        box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+    }
+
+    .modal-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 20px 24px;
+        border-bottom: 1px solid #e5e7eb;
+    }
+
+    .modal-header h2 {
+        margin: 0;
+        font-size: 24px;
+        font-weight: 600;
+        color: #0f172a;
+    }
+
+    .modal-close {
+        background: none;
+        border: none;
+        font-size: 28px;
+        color: #94a3b8;
+        cursor: pointer;
+        padding: 0;
+        width: 32px;
+        height: 32px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 4px;
+        transition: all 0.2s;
+    }
+
+    .modal-close:hover {
+        background-color: #f1f5f9;
+        color: #0f172a;
+    }
+
+    .modal-body {
+        padding: 24px;
+    }
+
+    .info-section {
+        margin-bottom: 24px;
+        padding: 16px;
+        background: #fef3c7;
+        border-radius: 6px;
+        border-left: 4px solid #f59e0b;
+    }
+
+    .info-text {
+        margin: 0 0 8px 0;
+        color: #92400e;
+        font-size: 14px;
+    }
+
+    .warning-text {
+        margin: 0;
+        color: #92400e;
+        font-size: 13px;
+        font-weight: 500;
+    }
+
+    .form-section {
+        margin-bottom: 20px;
+    }
+
+    .form-label {
+        display: block;
+        margin-bottom: 8px;
+        font-weight: 500;
+        color: #0f172a;
+        font-size: 14px;
+    }
+
+    .form-control {
+        width: 100%;
+        padding: 10px 12px;
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        font-size: 14px;
+        transition: all 0.2s;
+    }
+
+    .form-control:focus {
+        outline: none;
+        border-color: #2970FE;
+        box-shadow: 0 0 0 3px rgba(41, 112, 254, 0.1);
+    }
+
+    .modal-footer {
+        display: flex;
+        justify-content: flex-end;
+        gap: 12px;
+        padding: 20px 24px;
+        border-top: 1px solid #e5e7eb;
+    }
+
+    .btn {
+        padding: 8.5px 17px;
+        border-radius: 6px;
+        font-size: 11.9px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: all 0.2s;
+        border: none;
+    }
+
+    .btn-primary {
+        background-color: #2970FE;
+        color: white;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+        background-color: #1450DC;
+    }
+
+    .btn-primary:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+    }
+
+    .btn-secondary {
+        background-color: #f1f5f9;
+        color: #0f172a;
+    }
+
+    .btn-secondary:hover {
+        background-color: #e5e7eb;
+    }
+</style>
+

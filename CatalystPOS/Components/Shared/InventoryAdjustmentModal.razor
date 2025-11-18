@@ -1,0 +1,359 @@
+@using CatalystPOS.Data
+@using CatalystPOS.Services
+@using System.ComponentModel.DataAnnotations
+@inject InventoryService InventoryService
+@inject IJSRuntime JSRuntime
+
+@if (IsVisible && Part != null)
+{
+    <div class="modal-overlay modal-visible" @onclick="CloseModal">
+        <div class="modal-content" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <h2>Adjust Inventory</h2>
+                <button class="modal-close" @onclick="CloseModal">×</button>
+            </div>
+            
+            <EditForm Model="@formModel" OnValidSubmit="HandleSubmit">
+                <DataAnnotationsValidator />
+                
+                <div class="modal-body">
+                    <div class="form-section">
+                        <label class="form-label">Part</label>
+                        <div class="part-display">
+                            <strong>@Part.PartNumber</strong> - @Part.Brand - @Part.Description
+                        </div>
+                        <div class="part-info">
+                            Current Quantity: <strong>@Part.QuantityOnHand.ToString("F2")</strong>
+                        </div>
+                    </div>
+
+                    <div class="form-section">
+                        <label class="form-label">Adjustment Type <span class="required">*</span></label>
+                        <InputSelect class="form-control" @bind-Value="formModel.TransactionType" @bind:after="OnTypeChanged">
+                            <option value="@InventoryTransactionType.Adjust">Set Quantity To</option>
+                            <option value="@InventoryTransactionType.Receive">Add Quantity</option>
+                            <option value="@InventoryTransactionType.Issue">Remove Quantity</option>
+                        </InputSelect>
+                        <ValidationMessage For="@(() => formModel.TransactionType)" />
+                    </div>
+
+                    <div class="form-section">
+                        <label class="form-label">
+                            @(formModel.TransactionType == InventoryTransactionType.Adjust ? "New Quantity" : "Quantity") 
+                            <span class="required">*</span>
+                        </label>
+                        <InputNumber class="form-control" @bind-Value="formModel.Quantity" min="0" step="0.01" />
+                        <ValidationMessage For="@(() => formModel.Quantity)" />
+                        @if (formModel.TransactionType != InventoryTransactionType.Adjust)
+                        {
+                            <div class="form-hint">
+                                @if (formModel.TransactionType == InventoryTransactionType.Receive)
+                                {
+                                    <span>New quantity will be: <strong>@((Part.QuantityOnHand + (formModel.Quantity ?? 0)).ToString("F2"))</strong></span>
+                                }
+                                else
+                                {
+                                    <span>New quantity will be: <strong>@((Part.QuantityOnHand - (formModel.Quantity ?? 0)).ToString("F2"))</strong></span>
+                                }
+                            </div>
+                        }
+                    </div>
+
+                    <div class="form-section">
+                        <label class="form-label">Reason <span class="required">*</span></label>
+                        <InputTextArea class="form-control" @bind-Value="formModel.Reason" rows="3" maxlength="1024" placeholder="Enter reason for adjustment..." />
+                        <ValidationMessage For="@(() => formModel.Reason)" />
+                    </div>
+
+                    <div class="form-section">
+                        <label class="form-label">Reference Number</label>
+                        <InputText class="form-control" @bind-Value="formModel.ReferenceNumber" maxlength="128" placeholder="PO#, RO#, etc." />
+                    </div>
+                </div>
+                
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" @onclick="CloseModal">Cancel</button>
+                    <button type="submit" class="btn btn-primary" disabled="@isSaving">
+                        @(isSaving ? "Saving..." : "Adjust Inventory")
+                    </button>
+                </div>
+            </EditForm>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public bool IsVisible { get; set; }
+    [Parameter] public EventCallback<bool> IsVisibleChanged { get; set; }
+    [Parameter] public Part? Part { get; set; }
+    [Parameter] public EventCallback OnAdjusted { get; set; }
+
+    private AdjustmentFormModel formModel = new();
+    private bool isSaving = false;
+
+    protected override Task OnParametersSetAsync()
+    {
+        if (IsVisible && Part != null)
+        {
+            formModel = new AdjustmentFormModel
+            {
+                TransactionType = InventoryTransactionType.Adjust,
+                Quantity = Part.QuantityOnHand
+            };
+        }
+        return Task.CompletedTask;
+    }
+
+    private void OnTypeChanged()
+    {
+        if (formModel.TransactionType != InventoryTransactionType.Adjust && Part != null)
+        {
+            formModel.Quantity = 0;
+        }
+        else if (formModel.TransactionType == InventoryTransactionType.Adjust && Part != null)
+        {
+            formModel.Quantity = Part.QuantityOnHand;
+        }
+    }
+
+    private async Task HandleSubmit()
+    {
+        if (Part == null) return;
+
+        isSaving = true;
+        try
+        {
+            decimal quantity = formModel.Quantity ?? 0;
+            
+            if (formModel.TransactionType == InventoryTransactionType.Adjust)
+            {
+                await InventoryService.AdjustInventoryAsync(
+                    Part.Id,
+                    quantity,
+                    InventoryTransactionType.Adjust,
+                    formModel.Reason,
+                    formModel.ReferenceNumber,
+                    null
+                );
+            }
+            else if (formModel.TransactionType == InventoryTransactionType.Receive)
+            {
+                await InventoryService.AdjustInventoryAsync(
+                    Part.Id,
+                    quantity,
+                    InventoryTransactionType.Receive,
+                    formModel.Reason,
+                    formModel.ReferenceNumber,
+                    null
+                );
+            }
+            else if (formModel.TransactionType == InventoryTransactionType.Issue)
+            {
+                await InventoryService.AdjustInventoryAsync(
+                    Part.Id,
+                    quantity,
+                    InventoryTransactionType.Issue,
+                    formModel.Reason,
+                    formModel.ReferenceNumber,
+                    null
+                );
+            }
+
+            await OnAdjusted.InvokeAsync();
+            await CloseModal();
+        }
+        finally
+        {
+            isSaving = false;
+        }
+    }
+
+    private async Task CloseModal()
+    {
+        IsVisible = false;
+        await IsVisibleChanged.InvokeAsync(false);
+    }
+
+    public class AdjustmentFormModel
+    {
+        [Required]
+        public InventoryTransactionType TransactionType { get; set; }
+        
+        [Required(ErrorMessage = "Quantity is required")]
+        [Range(0.01, double.MaxValue, ErrorMessage = "Quantity must be greater than 0")]
+        public decimal? Quantity { get; set; }
+        
+        [Required(ErrorMessage = "Reason is required")]
+        [MaxLength(1024)]
+        public string Reason { get; set; } = string.Empty;
+        
+        [MaxLength(128)]
+        public string? ReferenceNumber { get; set; }
+    }
+}
+
+<style>
+.part-display {
+    padding: 12px;
+    background: #f8fafc;
+    border-radius: 6px;
+    margin-bottom: 8px;
+    font-size: 14px;
+    color: #0f172a;
+}
+
+.part-info {
+    font-size: 13px;
+    color: #64748b;
+}
+
+.form-hint {
+    margin-top: 6px;
+    font-size: 12px;
+    color: #64748b;
+}
+
+.modal-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background: rgba(0, 0, 0, 0.5);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 10000;
+}
+
+.modal-overlay.modal-visible {
+    display: flex;
+}
+
+.modal-content {
+    background: white;
+    border-radius: 8px;
+    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
+    max-width: 500px;
+    width: 90%;
+    max-height: 90vh;
+    overflow-y: auto;
+}
+
+.modal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 20px 24px;
+    border-bottom: 1px solid #e5e7eb;
+}
+
+.modal-header h2 {
+    font-size: 20px;
+    font-weight: 600;
+    color: #0f172a;
+    margin: 0;
+    font-family: 'Inter', sans-serif;
+}
+
+.modal-close {
+    background: none;
+    border: none;
+    font-size: 24px;
+    color: #64748b;
+    cursor: pointer;
+    padding: 0;
+    width: 32px;
+    height: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+    transition: all 0.2s;
+}
+
+.modal-close:hover {
+    background: #f1f5f9;
+    color: #0f172a;
+}
+
+.modal-body {
+    padding: 24px;
+}
+
+.modal-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 12px;
+    padding: 20px 24px;
+    border-top: 1px solid #e5e7eb;
+}
+
+.form-section {
+    margin-bottom: 20px;
+}
+
+.form-label {
+    display: block;
+    font-size: 13px;
+    font-weight: 600;
+    color: #0f172a;
+    margin-bottom: 6px;
+    font-family: 'Inter', sans-serif;
+}
+
+.form-control {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid #e5e7eb;
+    border-radius: 6px;
+    font-size: 14px;
+    font-family: 'Inter', sans-serif;
+}
+
+.required {
+    color: #dc2626;
+}
+
+.btn {
+    padding: 10px 20px;
+    border-radius: 6px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s;
+    font-family: 'Inter', sans-serif;
+    border: none;
+}
+
+.btn-primary {
+    background-color: #2970FE;
+    color: white;
+}
+
+.btn-primary:hover:not(:disabled) {
+    background-color: #1450DC;
+}
+
+.btn-primary:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.btn-secondary {
+    background-color: #f1f5f9;
+    color: #0f172a;
+}
+
+.btn-secondary:hover {
+    background-color: #e5e7eb;
+}
+
+.validation-message {
+    color: #dc2626;
+    font-size: 12px;
+    margin-top: 4px;
+    display: block;
+}
+</style>
+
